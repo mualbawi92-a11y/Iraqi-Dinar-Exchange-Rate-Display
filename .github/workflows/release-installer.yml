@@ -1,0 +1,63 @@
+name: Build Windows Installer (ATAA-Rates-Setup.exe)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies & Build
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Install NSIS & Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis imagemagick
+
+      - name: Prepare Installer Payload & Runtime
+        run: |
+          mkdir -p installer_payload/runtime installer_payload/dist installer_payload/data installer_payload/scripts
+          cp -r dist/* installer_payload/dist/
+          mkdir -p installer_build/runtime
+          curl -sSL https://nodejs.org/dist/v20.18.0/win-x64/node.exe -o installer_payload/runtime/node.exe
+          cp installer_build/icon.svg installer_payload/
+          convert -background none installer_build/icon.svg -define icon:auto-resize=256,128,64,48,32,16 installer_build/app.ico
+          cp installer_build/app.ico installer_payload/
+          cd installer_build
+          makensis build_launcher.nsi
+          cp "ATAA Rates.exe" ../installer_payload/
+          makensis installer.nsi
+          cd ..
+          ls -lh ATAA-Rates-Setup.exe
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
+        with:
+          tag_name: v1.0.0
+          name: ATAA Rates v1.0.0 - Windows Desktop Installer
+          body: |
+            ## تطبيق سطح المكتب لنظام ويندوز - شركة عطاء الغري
+            
+            - ملف تثبيت تنفيذي مستقل: `ATAA-Rates-Setup.exe`
+            - لا يتطلب تثبيت Node.js أو أي برامج أخرى.
+            - اختصار سطح المكتب وقائمة ابدأ.
+            - تشغيل صامت بدون شاشات أوامر.
+          files: ATAA-Rates-Setup.exe

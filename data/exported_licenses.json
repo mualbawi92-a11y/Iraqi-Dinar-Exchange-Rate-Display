@@ -1,0 +1,38 @@
+[
+  {
+    "id": "lic_1791049838888_3sjps",
+    "companyName": "علي",
+    "clientPhone": "",
+    "notes": "",
+    "exportDate": "2026-10-03T17:50:38.888Z",
+    "version": 138,
+    "licenseKey": "DVPPQ-Q2BRW-VMZTF-XHYYX-YMZ43",
+    "trialDays": 30,
+    "trialEndsAt": "2026-11-02T17:50:38.888Z",
+    "status": "trial"
+  },
+  {
+    "id": "lic_1791047214364_n2goj",
+    "companyName": "الغري",
+    "clientPhone": "",
+    "notes": "",
+    "exportDate": "2026-10-03T17:06:54.364Z",
+    "version": 138,
+    "licenseKey": "KZYB4-GZBJQ-T9K37-4JRVN-KCT7H",
+    "trialDays": 30,
+    "trialEndsAt": "2026-11-02T17:06:54.364Z",
+    "status": "trial"
+  },
+  {
+    "id": "lic_1791046725923_4rz3y",
+    "companyName": "شركة الأمان للصرافة",
+    "clientPhone": "07801234567",
+    "notes": "",
+    "exportDate": "2026-10-03T16:58:45.923Z",
+    "version": 138,
+    "licenseKey": "B7PTK-NHMMW-6J2DK-PGBQM-9VK6C",
+    "trialDays": 30,
+    "trialEndsAt": "2026-11-02T16:58:45.923Z",
+    "status": "trial"
+  }
+]

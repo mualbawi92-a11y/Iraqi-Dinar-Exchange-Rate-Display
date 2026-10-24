@@ -1,0 +1,75 @@
+{
+  "usdData": {
+    "buy100": 157000,
+    "sell100": 158000,
+    "officialRate100": 0,
+    "trend": "stable",
+    "lastUpdated": "",
+    "notes": "",
+    "unitMode": "100usd"
+  },
+  "currencies": [
+    {
+      "id": "curr_kwd_1789987748887",
+      "code": "KWD",
+      "nameAr": "دينار كويتي",
+      "nameEn": "Kuwaiti Dinar",
+      "flag": "🇰🇼",
+      "buyPrice": 500000,
+      "sellPrice": 505000,
+      "buyPriceUsd": 317.46,
+      "sellPriceUsd": 322.17,
+      "priceCalculationMode": "usd_rate",
+      "unit": 100,
+      "unitNameAr": "100 دينار",
+      "trend": "stable",
+      "lastUpdated": "٠١:٤٩ م",
+      "enabled": true
+    },
+    {
+      "id": "curr_sar_1789987737942",
+      "code": "SAR",
+      "nameAr": "ريال سعودي",
+      "nameEn": "Saudi Riyal",
+      "flag": "🇸🇦",
+      "buyPrice": 41000,
+      "sellPrice": 41500,
+      "buyPriceUsd": 26.03,
+      "sellPriceUsd": 26.48,
+      "priceCalculationMode": "usd_rate",
+      "unit": 100,
+      "unitNameAr": "100 ريال",
+      "trend": "stable",
+      "lastUpdated": "٠١:٤٨ م",
+      "enabled": true
+    }
+  ],
+  "shopInfo": {
+    "name": "شركة عطاء الغري/ فرع حي المثنى",
+    "subTitle": "أسعار الصرف والعملات الأجنبية المباشرة",
+    "phone": "07801033338 | 07801033344",
+    "location": "النجف الأشرف - حي المثنى",
+    "tickerText": "ملاحظة: الأسعار متغيرة بحسب حركة البورصة المحلية والأنباء الاقتصادية. يرجى التأكد عند إجراء التحويل.",
+    "logoIcon": "Building2",
+    "showOfficialRate": false,
+    "showTicker": true,
+    "showGoldSection": false,
+    "pinCode": "1234",
+    "tickerSpeedSeconds": 25,
+    "fontFamily": "cairo",
+    "fontSize": "normal",
+    "fontSizePx": 16,
+    "fontWeight": "bold"
+  },
+  "historyLogs": [
+    {
+      "id": "1",
+      "timestamp": "01:49 م",
+      "title": "افتتاح فرع حي المثنى",
+      "detail": "تم بدء تشغيل شاشة عرض فرع حي المثنى بنجاح."
+    }
+  ],
+  "version": 102,
+  "lastUpdatedTimestamp": 1790502312312,
+  "lastUpdated": "2026-09-27T09:45:12.312Z"
+}

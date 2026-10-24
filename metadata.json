@@ -1,0 +1,6 @@
+{
+  "name": "Iraqi Dinar Exchange Rate Display",
+  "description": "شاشة عرض أسعار بيع وشراء الدولار والعملات الأجنبية مقابل الدينار العراقي مع لوحة تحكم كاملة لتحديث الأسعار.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

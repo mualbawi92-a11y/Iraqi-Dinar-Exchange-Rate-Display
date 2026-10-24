@@ -1,0 +1,254 @@
+@import url('https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Cairo:wght@300;400;500;600;700;800;900&family=Chakra+Petch:ital,wght@0,600;0,700;1,700&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Noto+Kufi+Arabic:wght@400;600;700;800;900&family=Noto+Sans+Arabic:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap');
+@import "tailwindcss";
+
+:root {
+  font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+}
+
+/* Dynamic Font Families */
+.font-fam-cairo, .font-fam-cairo * {
+  font-family: 'Cairo', sans-serif !important;
+}
+
+.font-fam-tajawal, .font-fam-tajawal * {
+  font-family: 'Tajawal', sans-serif !important;
+}
+
+.font-fam-alexandria, .font-fam-alexandria * {
+  font-family: 'Alexandria', sans-serif !important;
+}
+
+.font-fam-ibm-plex, .font-fam-ibm-plex * {
+  font-family: 'IBM Plex Sans Arabic', sans-serif !important;
+}
+
+.font-fam-almarai, .font-fam-almarai * {
+  font-family: 'Almarai', sans-serif !important;
+}
+
+.font-fam-noto-sans, .font-fam-noto-sans * {
+  font-family: 'Noto Sans Arabic', sans-serif !important;
+}
+
+.font-fam-kufi, .font-fam-kufi * {
+  font-family: 'Noto Kufi Arabic', sans-serif !important;
+}
+
+.font-fam-mono, .font-fam-mono * {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+/* Dynamic Font Weights */
+.font-w-normal, .font-w-normal * {
+  font-weight: 400 !important;
+}
+
+.font-w-semibold, .font-w-semibold * {
+  font-weight: 600 !important;
+}
+
+.font-w-bold, .font-w-bold * {
+  font-weight: 700 !important;
+}
+
+.font-w-black, .font-w-black * {
+  font-weight: 900 !important;
+}
+
+/* Allow mono numbers if needed, but preserve font family for text */
+.font-mono-numbers {
+  font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dynamic Font Sizes */
+.font-sz-compact {
+  font-size: 0.88rem;
+}
+
+.font-sz-normal {
+  font-size: 1rem;
+}
+
+.font-sz-large {
+  font-size: 1.125rem;
+}
+
+.font-sz-extra-large {
+  font-size: 1.25rem;
+}
+
+html {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  direction: rtl;
+  text-align: right;
+  font-family: 'Cairo', sans-serif;
+  background-color: #f8fafc;
+  color: #0f172a;
+  min-height: 100vh;
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.font-digital {
+  font-family: 'Chakra Petch', 'Cairo', monospace;
+  letter-spacing: 0.5px;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 6px;
+  border: 2px solid #f1f5f9;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #008751;
+}
+
+/* Dedicated currencies table scrollbar */
+.currencies-table-scroll {
+  overflow-y: auto !important;
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 #f1f5f9;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+}
+
+.currencies-table-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.currencies-table-scroll::-webkit-scrollbar-track {
+  background: #f8fafc;
+  border-right: 1px solid #e2e8f0;
+}
+
+.currencies-table-scroll::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 5px;
+  border: 2px solid #f8fafc;
+}
+
+.currencies-table-scroll::-webkit-scrollbar-thumb:hover {
+  background: #008751;
+}
+
+/* Arabic Marquee animation: Continuous smooth seamless infinite scroll from Left to Right */
+@keyframes marquee-seamless-arabic-ltr {
+  0% { transform: translateX(-25%); }
+  100% { transform: translateX(0%); }
+}
+
+.animate-marquee-arabic {
+  display: flex;
+  width: max-content;
+  flex-wrap: nowrap;
+  align-items: center;
+  white-space: nowrap;
+  line-height: normal;
+  will-change: transform;
+  animation: marquee-seamless-arabic-ltr var(--ticker-duration, 55s) linear infinite;
+}
+
+.animate-marquee-arabic:hover {
+  animation-play-state: paused;
+}
+
+/* Print styling */
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
+
+/* =========================================================
+   V76 — Mobile settings reference layout (strong final overrides)
+   Reference: 320px phone mockup supplied by user.
+   Desktop/tablet layout is intentionally untouched.
+   ========================================================= */
+@media (max-width: 767px){
+  .control-panel-mobile{width:100%!important;max-width:100%!important;overflow:hidden!important;background:#f7faf9!important}
+  .control-panel-mobile>.flex-1{display:block!important;min-height:calc(100dvh - 64px)!important;overflow:hidden!important}
+  .control-panel-mobile>.flex-1>aside{display:none!important}
+  .control-panel-mobile>.flex-1>.flex-1{width:100%!important;min-width:0!important;height:calc(100dvh - 64px)!important;min-height:0!important;overflow-y:auto!important;overflow-x:hidden!important;background:#f7faf9!important}
+
+  /* Green internal-page header */
+  .control-panel-mobile>.flex-1>.flex-1>.bg-white.border-b{
+    height:64px!important;min-height:64px!important;padding:0 16px!important;
+    background:#007f66!important;color:#fff!important;border:0!important;
+    display:flex!important;align-items:center!important;justify-content:center!important;
+    position:sticky!important;top:0!important;z-index:100!important;box-shadow:none!important;
+  }
+  .control-panel-mobile>.flex-1>.flex-1>.bg-white.border-b>div:first-child{
+    width:100%!important;height:64px!important;display:flex!important;align-items:center!important;justify-content:center!important;
+  }
+  .control-panel-mobile>.flex-1>.flex-1>.bg-white.border-b h2{
+    color:#fff!important;font-size:17px!important;font-weight:900!important;line-height:1.2!important;
+    margin:0!important;text-align:center!important;white-space:nowrap!important;
+  }
+  .control-panel-mobile>.flex-1>.flex-1>.bg-white.border-b p,
+  .control-panel-mobile>.flex-1>.flex-1>.bg-white.border-b>div:nth-child(2){display:none!important}
+  .control-panel-mobile .mobile-settings-back{
+    display:flex!important;position:absolute!important;left:13px!important;right:auto!important;top:15px!important;
+    width:34px!important;height:34px!important;margin:0!important;padding:0!important;
+    background:transparent!important;border:0!important;color:#fff!important;
+    align-items:center!important;justify-content:center!important;font-size:0!important;transform:none!important;
+  }
+  .control-panel-mobile .mobile-settings-back svg{width:24px!important;height:24px!important;stroke-width:2.6!important}
+
+  /* Page canvas */
+  .control-panel-mobile>.flex-1>.flex-1>main{
+    width:100%!important;box-sizing:border-box!important;padding:10px 12px 84px!important;
+    background:#f7faf9!important;direction:rtl!important;overflow:visible!important;
+  }
+  .control-panel-mobile main>div{width:100%!important;max-width:none!important}
+  .control-panel-mobile main .bg-white{border-radius:10px!important;box-shadow:0 1px 6px rgba(15,23,42,.045)!important;border-color:#e2e9e5!important}
+  .control-panel-mobile main input,
+  .control-panel-mobile main select,
+  .control-panel-mobile main textarea{box-sizing:border-box!important;max-width:100%!important}
+
+  /* Logs */
+  .mobile-page-logs>.space-y-4>.bg-white{padding:10px!important;border-radius:12px!important}
+  .mobile-page-logs>.space-y-4>.bg-white>div:first-child{display:none!important}
+  .mobile-page-logs .py-3\.5{padding:10px 0!important}
+  .mobile-page-logs .text-xs{font-size:10px!important}
+
+  /* Users component */
+  .mobile-page-users{padding:0!important}
+  .mobile-page-users>div{max-width:none!important;width:100%!important}
+  .mobile-page-users table{width:100%!important;display:table!important;table-layout:fixed!important}
+  .mobile-page-users th,.mobile-page-users td{font-size:10px!important;padding:7px 4px!important;white-space:nowrap!important}
+  .mobile-page-users button{min-height:36px!important}
+
+  /* System update */
+  .mobile-page-system-update>div{width:100%!important;max-width:none!important}
+  .mobile-page-system-update .grid{grid-template-columns:1fr!important}
+  .mobile-page-system-update button{width:100%!important}
+}
+

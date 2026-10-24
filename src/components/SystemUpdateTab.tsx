@@ -1,0 +1,1353 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { 
+  Package, 
+  UploadCloud, 
+  CheckCircle2, 
+  AlertCircle, 
+  Download, 
+  RefreshCw, 
+  Sparkles,
+  CloudLightning,
+  Loader2,
+  Upload,
+  FileCheck,
+  X,
+  FileArchive,
+  Database,
+  Calendar,
+  Wifi,
+  WifiOff,
+  Crown,
+  Users,
+  Laptop,
+  Layers,
+  ArrowDownToLine,
+  ExternalLink,
+  ShieldCheck,
+  FileText,
+  Tv
+} from 'lucide-react';
+import { PriceHistoryLog } from '../types';
+import { getActiveApiBaseUrl } from '../utils/api';
+import { downloadAuthenticatedBlob } from '../utils/fileDownloader';
+import { ClientLicensesManager } from './ClientLicensesManager';
+
+interface SystemUpdateTabProps {
+  onUpdateSuccess?: () => void;
+  historyLogs?: PriceHistoryLog[];
+}
+
+export type UpdateSubTab = 'licenses' | 'windows_packages' | 'system_update' | 'backup';
+
+export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
+  onUpdateSuccess,
+  historyLogs = []
+}) => {
+  const DEFAULT_CLOUD_URL = 'https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app';
+
+  // Active Sub-Tab Navigation State
+  const [activeSubTab, setActiveSubTab] = useState<UpdateSubTab>('licenses');
+
+  // System & Version State
+  const [systemInfo, setSystemInfo] = useState<{ 
+    version?: number; 
+    databaseSize?: number; 
+    uptimeSeconds?: number; 
+    nodeVersion?: string; 
+    lastUpdated?: string;
+    isClientEdition?: boolean;
+    isPlatform?: boolean;
+    isAdminMaster?: boolean;
+    edition?: string;
+    companyName?: string;
+  } | null>(null);
+  const [isLoadingInfo, setIsLoadingInfo] = useState<boolean>(false);
+
+  // Target Branch for Custom APK Download
+  const [apkTargetBranch, setApkTargetBranch] = useState<string>('all');
+  const [availableBranches, setAvailableBranches] = useState<Array<{ slug: string; name: string }>>([
+    { slug: 'main', name: 'الفرع الرئيسي' },
+    { slug: 'muthanna', name: 'فرع المثنى' },
+    { slug: 'kufa', name: 'فرع الكوفة' },
+  ]);
+
+  const [localModeOverride, setLocalModeOverride] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('ataarates_edition') || '';
+    }
+    return '';
+  });
+
+  // Detection: Platform (Cloud Run) OR Master Admin Edition on local PC/Server
+  const isPlatform = Boolean(
+    (typeof window !== 'undefined' && (
+      window.location.hostname.includes('run.app') || 
+      window.location.hostname.includes('google') ||
+      window.location.hostname.includes('aistudio')
+    )) ||
+    systemInfo?.isPlatform === true ||
+    systemInfo?.isAdminMaster === true ||
+    systemInfo?.edition === 'master_admin' ||
+    localModeOverride === 'master_admin'
+  );
+
+  const handleToggleAdminMasterMode = async (targetEdition: 'master_admin' | 'client') => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ataarates_edition', targetEdition);
+      setLocalModeOverride(targetEdition);
+    }
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/license/set-edition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edition: targetEdition })
+      });
+      if (res.ok) {
+        setSystemInfo(prev => prev ? { 
+          ...prev, 
+          isAdminMaster: targetEdition === 'master_admin', 
+          isPlatform: targetEdition === 'master_admin', 
+          edition: targetEdition 
+        } : null);
+      }
+    } catch (e) {
+      console.warn('Failed to set edition:', e);
+    }
+  };
+
+  // Upload New Version State
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [statusStep, setStatusStep] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successResult, setSuccessResult] = useState<{ message: string; version?: number; filesCount?: number } | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+
+  // Export Update Package State
+  const [isExportingPackage, setIsExportingPackage] = useState<boolean>(false);
+  const [downloadProgress, setDownloadProgress] = useState<{ percent: number; loaded: string; total: string; filename: string } | null>(null);
+
+  // Cloud OTA Sync State
+  const [isCheckingCloud, setIsCheckingCloud] = useState<boolean>(false);
+  const [isCloudUpdating, setIsCloudUpdating] = useState<boolean>(false);
+  const [cloudStatus, setCloudStatus] = useState<{
+    success?: boolean;
+    cloudConnected?: boolean;
+    hasUpdate?: boolean;
+    cloudVersion?: number;
+    localVersion?: number;
+    error?: string;
+  } | null>(null);
+
+  // Backup & Restore State
+  const [isRestoringBackup, setIsRestoringBackup] = useState<boolean>(false);
+  const [restoreModalData, setRestoreModalData] = useState<{
+    filename: string;
+    data: any;
+  } | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const restoreFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Fetch system info
+  const fetchInfo = async () => {
+    setIsLoadingInfo(true);
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/info`);
+      if (res.ok) {
+        const data = await res.json();
+        setSystemInfo(data);
+      }
+    } catch (e) {
+      console.warn('Failed to fetch system info:', e);
+    } finally {
+      setIsLoadingInfo(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchInfo();
+    // Fetch available branches for custom APK generation
+    const fetchBranches = async () => {
+      try {
+        const baseUrl = getActiveApiBaseUrl();
+        const res = await fetch(`${baseUrl}/api/branches`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.branches) && data.branches.length > 0) {
+            setAvailableBranches(data.branches);
+          }
+        }
+      } catch (e) {}
+    };
+    fetchBranches();
+  }, []);
+
+  // Check for Cloud Updates
+  const handleCheckCloudUpdates = async () => {
+    setIsCheckingCloud(true);
+    setCloudStatus(null);
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/check-cloud-updates`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloudUrl: DEFAULT_CLOUD_URL })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCloudStatus(data);
+      } else {
+        setCloudStatus({ success: false, cloudConnected: false, hasUpdate: false });
+      }
+    } catch (err: any) {
+      setCloudStatus({ success: false, cloudConnected: false, hasUpdate: false, error: err?.message });
+    } finally {
+      setIsCheckingCloud(false);
+    }
+  };
+
+  // 1. Export Update Package Handler (.zip)
+  const handleExportUpdatePackage = async () => {
+    setIsExportingPackage(true);
+    setErrorMessage(null);
+    const filename = `تحديث_البرنامج_v${systemInfo?.version || 103}.zip`;
+    setDownloadProgress({ percent: 0, loaded: '0', total: '2.5', filename });
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const downloadUrl = `${baseUrl}/api/system/export-package`;
+      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+      });
+    } catch (err: any) {
+      console.error('Failed to export package:', err);
+      setErrorMessage(err.message || 'فشل تصدير حزمة التحديث');
+    } finally {
+      setIsExportingPackage(false);
+      setTimeout(() => setDownloadProgress(null), 1200);
+    }
+  };
+
+  // Export Master Admin Setup (.exe)
+  const handleExportMasterAdmin = async () => {
+    setErrorMessage(null);
+    const filename = 'ATAA-Rates-Admin-Master-Setup.exe';
+    setDownloadProgress({ percent: 0, loaded: '0', total: '53.0', filename });
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const downloadUrl = `${baseUrl}/api/system/licenses/export-master-setup`;
+      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+      });
+    } catch (err: any) {
+      console.error('Failed to export master admin:', err);
+      setErrorMessage(err?.message || 'فشل تحميل مثبت الأدمن المباشر');
+    } finally {
+      setTimeout(() => setDownloadProgress(null), 1200);
+    }
+  };
+
+  // Export Master Admin Zip (.zip)
+  const handleExportMasterAdminZip = async () => {
+    setErrorMessage(null);
+    const filename = 'ATAA-Rates-Admin-Master-Setup.zip';
+    setDownloadProgress({ percent: 0, loaded: '0', total: '50.5', filename });
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const downloadUrl = `${baseUrl}/api/system/licenses/export-master-zip`;
+      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+      });
+    } catch (err: any) {
+      console.error('Failed to export master admin zip:', err);
+      setErrorMessage(err?.message || 'فشل تحميل حزمة الأدمن المضغوطة');
+    } finally {
+      setTimeout(() => setDownloadProgress(null), 1200);
+    }
+  };
+
+  // Export Direct Client Setup (.exe)
+  const handleExportClientInstaller = async () => {
+    setErrorMessage(null);
+    const filename = 'ATAA-Rates-Client-Setup.exe';
+    setDownloadProgress({ percent: 0, loaded: '0', total: '26.4', filename });
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const downloadUrl = `${baseUrl}/api/system/licenses/download-client-setup/generic`;
+      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+      });
+    } catch (err: any) {
+      console.error('Failed to export client installer:', err);
+      setErrorMessage(err?.message || 'فشل تحميل مثبت العميل');
+    } finally {
+      setTimeout(() => setDownloadProgress(null), 1200);
+    }
+  };
+
+  // Export Android TV APK Handler (.apk) - Supports generic or branch-specific
+  const handleExportAndroidTvApk = async () => {
+    setErrorMessage(null);
+    const selBranch = availableBranches.find(b => b.slug === apkTargetBranch);
+    const isCustom = apkTargetBranch !== 'all' && selBranch;
+    const filename = isCustom 
+      ? `ATAA-Rates-TV-${selBranch.name.replace(/\s+/g, '_')}.apk`
+      : 'ATAA-Rates-TV.apk';
+    setDownloadProgress({ percent: 0, loaded: '0', total: '1.4', filename });
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const query = isCustom 
+        ? `?branch=${encodeURIComponent(selBranch.slug)}&branchName=${encodeURIComponent(selBranch.name)}`
+        : '';
+      const downloadUrl = `${baseUrl}/api/system/download-android-tv-apk${query}`;
+      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+      });
+    } catch (err: any) {
+      console.warn('API download failed, falling back to direct public download:', err);
+      try {
+        const link = document.createElement('a');
+        link.href = isCustom 
+          ? `/api/system/download-android-tv-apk?branch=${encodeURIComponent(selBranch!.slug)}&branchName=${encodeURIComponent(selBranch!.name)}`
+          : '/ATAA-Rates-TV.apk';
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch (e: any) {
+        setErrorMessage(err?.message || 'فشل تحميل تطبيق التلفزيون');
+      }
+    } finally {
+      setTimeout(() => setDownloadProgress(null), 1200);
+    }
+  };
+
+  // 2. Download Database Backup (JSON)
+  const handleDownloadBackup = async () => {
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const timestamp = new Date().toISOString().slice(0, 10);
+      const filename = `نسخة_احتياطية_اسعار_الصرف_${timestamp}.json`;
+      await downloadAuthenticatedBlob(`${baseUrl}/api/system/backup`, filename);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'فشل تنزيل النسخة الاحتياطية');
+    }
+  };
+
+  // Restore Database Handlers
+  const handleRestoreFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith('.json')) {
+      setErrorMessage('يرجى اختيار ملف نسخة احتياطية بصيغة JSON (.json)');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (!parsed || typeof parsed !== 'object') {
+          throw new Error('محتوى الملف غير صالح');
+        }
+        setRestoreModalData({
+          filename: file.name,
+          data: parsed
+        });
+        setRestoreError(null);
+      } catch (err: any) {
+        setErrorMessage('الملف المختار تالف أو ليس ملف نسخة احتياطية صالحاً');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!restoreModalData) return;
+    setIsRestoringBackup(true);
+    setRestoreError(null);
+
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backupData: restoreModalData.data })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'تعذر استعادة النسخة الاحتياطية');
+      }
+
+      setRestoreModalData(null);
+      setSuccessResult({
+        message: data.message || 'تمت استعادة النسخة الاحتياطية بنجاح!',
+        version: data.state?.version
+      });
+
+      if (onUpdateSuccess) onUpdateSuccess();
+      fetchInfo();
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (err: any) {
+      setRestoreError(err.message || 'فشلت استعادة النسخة الاحتياطية');
+    } finally {
+      setIsRestoringBackup(false);
+    }
+  };
+
+  // File Drag & Drop & Upload Handlers
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const files = e.dataTransfer.files;
+    if (files && files.length > 0) {
+      validateAndSetFile(files[0]);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      validateAndSetFile(files[0]);
+    }
+  };
+
+  const validateAndSetFile = (file: File) => {
+    setErrorMessage(null);
+    setSuccessResult(null);
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      setErrorMessage('يرجى اختيار حزمة تحديث صالحة بصيغة ZIP (.zip)');
+      return;
+    }
+    setSelectedFile(file);
+  };
+
+  // Execute Direct Upload & Installation of New Version
+  const handleInstallNewVersion = async () => {
+    if (!selectedFile) return;
+
+    setIsUploading(true);
+    setUploadProgress(5);
+    setStatusStep('جاري قراءة وتجهيز حزمة التحديث...');
+    setErrorMessage(null);
+    setSuccessResult(null);
+
+    const baseUrl = getActiveApiBaseUrl();
+
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${baseUrl}/api/system/update`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Filename', encodeURIComponent(selectedFile.name));
+      xhr.setRequestHeader('X-Update-Type', 'zip');
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 0) {
+          const percent = Math.min(90, Math.round((e.loaded / e.total) * 90));
+          setUploadProgress(percent);
+          const loadedMb = (e.loaded / (1024 * 1024)).toFixed(1);
+          const totalMb = (e.total / (1024 * 1024)).toFixed(1);
+          setStatusStep(`جاري رفع حزمة التحديث: ${loadedMb} MB من ${totalMb} MB (${percent}%)...`);
+        }
+      };
+
+      xhr.upload.onload = () => {
+        setUploadProgress(95);
+        setStatusStep('جاري فك وتطبيق ملفات التحديث مع الحفاظ التام على الأسعار وقاعدة البيانات...');
+      };
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const data = JSON.parse(xhr.responseText);
+            if (data.success) {
+              handleUpdateCompleted(data);
+            } else {
+              setErrorMessage(data.error || 'فشل تثبيت التحديث');
+              setIsUploading(false);
+            }
+          } catch {
+            setErrorMessage('استجابة غير صالحة من السيرفر');
+            setIsUploading(false);
+          }
+        } else {
+          let errText = '';
+          try {
+            const errObj = JSON.parse(xhr.responseText);
+            errText = errObj.error || xhr.responseText;
+          } catch {
+            errText = xhr.responseText || `خطأ ${xhr.status}`;
+          }
+          setErrorMessage(`فشل تثبيت التحديث (${errText.slice(0, 120)})`);
+          setIsUploading(false);
+        }
+      };
+
+      xhr.onerror = () => {
+        setErrorMessage('تعذر الاتصال بالسيرفر أثناء رفع حزمة التحديث');
+        setIsUploading(false);
+      };
+
+      xhr.ontimeout = () => {
+        setErrorMessage('انتهت مهلة انتظار رفع التحديث');
+        setIsUploading(false);
+      };
+
+      xhr.send(selectedFile);
+    } catch (err: any) {
+      console.error('Update install failed:', err);
+      setErrorMessage(err.message || 'حدث خطأ أثناء تثبيت الإصدار الجديد');
+      setIsUploading(false);
+    }
+  };
+
+  // Cloud 1-Click OTA Update Handler
+  const handleCloudOTAUpdate = async () => {
+    setIsCloudUpdating(true);
+    setErrorMessage(null);
+    setSuccessResult(null);
+    setStatusStep('جاري تنزيل ملفات التحديث من السحابة وتثبيتها فورياً...');
+
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/cloud-update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cloudUrl: DEFAULT_CLOUD_URL })
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'تعذر إتمام التحديث السحابي');
+      }
+
+      handleUpdateCompleted(data);
+    } catch (err: any) {
+      setErrorMessage(err.message || 'تعذر إتمام التحديث السحابي');
+    } finally {
+      setIsCloudUpdating(false);
+    }
+  };
+
+  const handleUpdateCompleted = (data: any) => {
+    setUploadProgress(100);
+    setStatusStep('تم تثبيت الإصدار الجديد بنجاح! 🚀');
+    setSuccessResult({
+      message: data.message || 'تم تحديث البرنامج بنجاح مع الحفاظ الكامل على الأسعار والعملات وقاعدة البيانات!',
+      version: data.version,
+      filesCount: data.filesCount
+    });
+
+    if (onUpdateSuccess) {
+      onUpdateSuccess();
+    }
+
+    let count = 4;
+    setCountdown(count);
+    const timer = setInterval(() => {
+      count -= 1;
+      setCountdown(count);
+      if (count <= 0) {
+        clearInterval(timer);
+        window.location.reload();
+      }
+    }, 1000);
+  };
+
+  const formatBytes = (bytes?: number) => {
+    if (!bytes) return '0 بايت';
+    const k = 1024;
+    const sizes = ['بايت', 'كيلوبايت', 'ميجابايت'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-5 dir-rtl text-right font-fam-cairo">
+      
+      {/* Hidden File Input for Backup Restore */}
+      <input
+        type="file"
+        ref={restoreFileInputRef}
+        accept=".json"
+        onChange={handleRestoreFileSelected}
+        className="hidden"
+      />
+
+      {/* Hidden File Input for Package Upload */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept=".zip"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      {/* TOP COMMAND HEADER */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-emerald-50 text-[#004d2e] flex items-center justify-center border border-emerald-100 shrink-0">
+              <Layers className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-xl font-black text-slate-900 tracking-tight">
+                  مركز التحديثات والتصديرات والنسخ الاحتياطي
+                </h2>
+                {isPlatform ? (
+                  <span className="text-xs font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-md flex items-center gap-1">
+                    <Crown className="w-3.5 h-3.5 text-amber-500" />
+                    <span>نسخة المدير (Master Admin)</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAdminMasterMode('master_admin')}
+                    className="text-xs font-black text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-md flex items-center gap-1 transition cursor-pointer active:scale-95"
+                    title="اضغط هنا للتبديل لوضع المدير وتفعيل أدوات التصدير والتراخيص"
+                  >
+                    <Crown className="w-3.5 h-3.5 text-amber-600" />
+                    <span>التبديل لوضع المدير 👑</span>
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 font-medium mt-1">
+                إدارة شاملة ومنظمة لنسخ العملاء، مثبتات الويندوز، حزم التحديث البرمجية، والنسخ الاحتياطي لقاعدة البيانات.
+              </p>
+            </div>
+          </div>
+
+          {/* Quick Refresh Status Button */}
+          <div className="flex items-center gap-2 self-end md:self-auto">
+            <button
+              type="button"
+              onClick={() => { fetchInfo(); handleCheckCloudUpdates(); }}
+              disabled={isLoadingInfo || isCheckingCloud}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="تحديث البيانات وفحص اتصال السحابة"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingInfo || isCheckingCloud ? 'animate-spin' : ''}`} />
+              <span>فحص الحالة والتحديثات</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Clean System Metadata Row (Zero-Pill Discipline: Unboxed Text with Separators) */}
+        <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center gap-y-2 gap-x-3 text-xs text-slate-500">
+          <div className="flex items-center gap-1.5 font-bold text-slate-800">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <span>الإصدار المثبت:</span>
+            <span className="font-mono text-emerald-800">v{systemInfo?.version || 103}</span>
+          </div>
+
+          <span className="text-slate-300" aria-hidden="true">·</span>
+
+          <div className="flex items-center gap-1.5 font-medium">
+            <Database className="w-3.5 h-3.5 text-slate-400" />
+            <span>قاعدة البيانات:</span>
+            <span className="font-mono font-bold text-slate-700">{formatBytes(systemInfo?.databaseSize)}</span>
+            <span className="text-emerald-700 font-bold">(نشطة وآمنة)</span>
+          </div>
+
+          <span className="text-slate-300" aria-hidden="true">·</span>
+
+          <div className="flex items-center gap-1.5 font-medium text-slate-500">
+            <Calendar className="w-3.5 h-3.5 text-slate-400" />
+            <span>آخر تحديث:</span>
+            <span>{systemInfo?.lastUpdated ? new Date(systemInfo.lastUpdated).toLocaleDateString('ar-IQ') : 'اليوم'}</span>
+          </div>
+
+          <span className="text-slate-300" aria-hidden="true">·</span>
+
+          <div className="flex items-center gap-1.5 font-medium text-slate-600">
+            {cloudStatus?.cloudConnected ? (
+              <span className="text-emerald-700 font-bold flex items-center gap-1">
+                <Wifi className="w-3.5 h-3.5" /> سحابة الإدارة متصلة
+              </span>
+            ) : (
+              <span className="text-slate-500 flex items-center gap-1">
+                <WifiOff className="w-3.5 h-3.5" /> وضع العمل المحلي (Offline Ready)
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* SEGMENTED SUB-TABS NAVIGATION BAR */}
+      <div className="bg-slate-100/90 p-1.5 rounded-2xl border border-slate-200/90 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {isPlatform && (
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('licenses')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'licenses'
+                ? 'bg-white text-indigo-900 shadow-sm border border-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+            }`}
+          >
+            <Users className="w-4 h-4 text-indigo-600" />
+            <span>نسخ وتراخيص العملاء</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('windows_packages')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'windows_packages'
+              ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+          }`}
+        >
+          <Crown className="w-4 h-4 text-amber-600" />
+          <span>تصدير الحزم والمثبتات (Windows & TV)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('system_update')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'system_update'
+              ? 'bg-white text-emerald-950 shadow-sm border border-slate-200/80'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+          }`}
+        >
+          <UploadCloud className="w-4 h-4 text-[#004d2e]" />
+          <span>تحديث وترقية النظام</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('backup')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
+            activeSubTab === 'backup'
+              ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+          }`}
+        >
+          <Database className="w-4 h-4 text-slate-700" />
+          <span>النسخ الاحتياطي والاستعادة</span>
+        </button>
+      </div>
+
+      {/* GLOBAL DOWNLOAD PROGRESS BAR (Shown when any file is downloading) */}
+      {downloadProgress && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 text-xs space-y-2 animate-in fade-in shadow-xs">
+          <div className="flex items-center justify-between text-indigo-950 font-black">
+            <div className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+              <span>جاري تنزيل الملف بأمان إلى جهازك ({downloadProgress.filename})...</span>
+            </div>
+            <span className="font-mono text-indigo-700 bg-white px-2.5 py-0.5 rounded-lg border border-indigo-100 font-bold">
+              {downloadProgress.percent}% ({downloadProgress.loaded} MB / {downloadProgress.total} MB)
+            </span>
+          </div>
+          <div className="w-full bg-indigo-200/70 h-2.5 rounded-full overflow-hidden">
+            <div 
+              className="bg-indigo-600 h-full rounded-full transition-all duration-200 ease-out" 
+              style={{ width: `${downloadProgress.percent}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-indigo-700 font-medium">
+            💡 يتم استلام الملف كاملاً من السيرفر كحزمة بيانات ثنائية لضمان سلامته التامة ومنع تلف التحميل في المتصفحات.
+          </p>
+        </div>
+      )}
+
+      {/* GLOBAL SUCCESS NOTIFICATION */}
+      {successResult && (
+        <div className="bg-emerald-50 border border-emerald-300 text-emerald-950 p-4 rounded-2xl flex items-center justify-between gap-3 text-xs font-bold shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            <div>
+              <p className="font-black text-sm text-emerald-900">{successResult.message}</p>
+              {countdown !== null && (
+                <p className="text-emerald-700 text-[11px] mt-0.5">
+                  سيتم إعادة تحميل الصفحة تلقائياً لتطبيق الواجهة الجديدة خلال {countdown} ثوانٍ...
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+          >
+            إعادة التحميل الآن ↻
+          </button>
+        </div>
+      )}
+
+      {/* GLOBAL ERROR NOTIFICATION */}
+      {errorMessage && (
+        <div className="bg-rose-50 border border-rose-300 text-rose-900 p-4 rounded-2xl flex items-center justify-between gap-3 text-xs font-bold shadow-xs animate-in fade-in">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-rose-500 hover:text-rose-800 p-1 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SUB-TAB 1: CLIENT LICENSES & EXPORTS */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'licenses' && isPlatform && (
+        <div className="space-y-5 animate-in fade-in duration-150">
+          <ClientLicensesManager currentVersion={systemInfo?.version || 103} />
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SUB-TAB 2: WINDOWS MASTER PACKAGES & SETUPS */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'windows_packages' && (
+        <div className="space-y-5 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <div>
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-600" />
+                <span>حزم ومثبتات الويندوز الرسمية (Windows Desktop Installers)</span>
+              </h3>
+              <p className="text-xs text-slate-500 font-medium mt-1">
+                تنزيل ملفات التثبيت الكاملة لحواسيب الويندوز لتشغيل النظام أوفلاين مع قاعدة البيانات المحلية والسيرفر المدمج.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              
+              {/* Card 1: Master Admin Setup (.exe) */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <Crown className="w-4 h-4 text-amber-500" />
+                      <span>مثبت الأدمن الرئيسي (.exe)</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                      53.0 MB
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    ملف تثبيت شامل لنظام ويندوز يثبت محرك الأدمن + مثبتات العملاء المدمجة، ويتيح إدارة وتصدير التراخيص والنسخ أوفلاين بالكامل.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportMasterAdmin}
+                  disabled={isExportingPackage}
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  <ArrowDownToLine className="w-4 h-4 text-amber-400" />
+                  <span>تحميل مثبت الأدمن (.exe) 👑</span>
+                </button>
+              </div>
+
+              {/* Card 2: Master Admin Package (.zip) */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <Package className="w-4 h-4 text-indigo-600" />
+                      <span>حزمة الأدمن المضغوطة (.zip)</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                      50.5 MB
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    ملف ZIP مضغوط يحتوي على مثبت الأدمن وسكربتات التشغيل والتشخيص وملف التعليمات، موصى به لتفادي أي حظر أو فحص للمتصفحات.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportMasterAdminZip}
+                  disabled={isExportingPackage}
+                  className="w-full py-2.5 px-4 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  <Download className="w-4 h-4 text-indigo-200" />
+                  <span>تحميل حزمة الأدمن (.zip) 📦</span>
+                </button>
+              </div>
+
+              {/* Card 3: Standalone Client Installer (.exe) */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <Laptop className="w-4 h-4 text-emerald-600" />
+                      <span>مثبت نسخة العميل المباشر (.exe)</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                      26.4 MB
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    مثبت نسخة العميل القياسية بدون لوحة الإدارة، يثبت البرنامج كشاشة أسعار مع فترة تجريبية 30 يوماً ويطلب كود التفعيل بعد انتهاء المدة.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportClientInstaller}
+                  disabled={isExportingPackage}
+                  className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  <Download className="w-4 h-4 text-emerald-200" />
+                  <span>تحميل مثبت العميل (.exe) 💻</span>
+                </button>
+              </div>
+
+              {/* Card 4: Software Update Bundle (.zip) */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <FileArchive className="w-4 h-4 text-[#004d2e]" />
+                      <span>حزمة التحديث البرمجي للتوزيع (.zip)</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                      2.5 MB
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    حزمة خفيفة تحتوي على ملفات التحديث البرمجية فقط، تُستخدم لترقية البرامج المثبتة عند الزبائن أو الأجهزة دون إعادة التثبيت.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportUpdatePackage}
+                  disabled={isExportingPackage}
+                  className="w-full py-2.5 px-4 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  {isExportingPackage ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-300" />
+                      <span>جاري تصدير الحزمة...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-4 h-4 text-emerald-300" />
+                      <span>تصدير حزمة التحديث (v{systemInfo?.version || 103}) ⚡</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Card 5: Android TV APK for Hisense & Android TV Screens */}
+              <div className="p-5 rounded-2xl border-2 border-sky-300 bg-gradient-to-br from-sky-50/80 via-blue-50/40 to-white hover:border-sky-400 transition space-y-3.5 flex flex-col justify-between shadow-xs md:col-span-2">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                      <Tv className="w-4 h-4 text-sky-600" />
+                      <span>تطبيق التلفزيون الذكي المستقل (Android TV APK)</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-sky-700 bg-sky-100/90 px-2.5 py-0.5 rounded-md border border-sky-200">
+                      Hisense / Android TV (1.4 MB)
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700 mt-2 leading-relaxed">
+                    ملف APK جاهز وموقّع للتثبيت المباشر عبر فلاش USB على شاشات تلفزيون Hisense و Android TV. يحتوي على شاشة عرض الأسعار المباشرة فقط بدون لوحة تحكم، مع دعم الريموت كونترول والبحث التلقائي عن الـ API في الشبكة وحظر برنامج الحسابات.
+                  </p>
+
+                  {/* Branch / Company Customization Selector */}
+                  <div className="bg-sky-100/60 p-3 rounded-xl border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mt-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-black text-sky-950">تخصيص ملف الـ APK لفرع معين:</span>
+                    </div>
+                    <select
+                      value={apkTargetBranch}
+                      onChange={(e) => setApkTargetBranch(e.target.value)}
+                      className="bg-white border border-sky-300 rounded-lg px-3 py-1.5 text-xs font-bold text-sky-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 shadow-2xs cursor-pointer"
+                    >
+                      <option value="all">النسخة العامة (لجميع الفروع مع إمكانية التبديل بالريموت)</option>
+                      {availableBranches.map((b) => (
+                        <option key={b.slug} value={b.slug}>
+                          فرع: {b.name} ({b.slug})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 flex-wrap sm:flex-nowrap">
+                  <button
+                    type="button"
+                    onClick={handleExportAndroidTvApk}
+                    className="flex-1 py-2.5 px-4 bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                  >
+                    <Download className="w-4 h-4 text-sky-200" />
+                    <span>
+                      {apkTargetBranch === 'all'
+                        ? 'تحميل تطبيق التلفزيون العام (APK) 📺'
+                        : `تحميل APK خاص بـ (${availableBranches.find(b => b.slug === apkTargetBranch)?.name || apkTargetBranch}) 📺`}
+                    </span>
+                  </button>
+                  <a
+                    href={apkTargetBranch === 'all' ? '/ATAA-Rates-TV.apk' : `/api/system/download-android-tv-apk?branch=${encodeURIComponent(apkTargetBranch)}&branchName=${encodeURIComponent(availableBranches.find(b => b.slug === apkTargetBranch)?.name || '')}`}
+                    download={apkTargetBranch === 'all' ? 'ATAA-Rates-TV.apk' : `ATAA-Rates-TV-${(availableBranches.find(b => b.slug === apkTargetBranch)?.name || apkTargetBranch).replace(/\s+/g, '_')}.apk`}
+                    className="px-4 py-2.5 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
+                    title="تحميل مباشر سريع للمتصفح"
+                  >
+                    <ArrowDownToLine className="w-4 h-4 text-sky-700" />
+                    <span>تنزيل مباشر (USB)</span>
+                  </a>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SUB-TAB 3: SYSTEM UPDATES & OTA */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'system_update' && (
+        <div className="space-y-5 animate-in fade-in duration-150">
+          
+          {/* Cloud OTA Banner */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center border border-amber-200 shrink-0">
+                <CloudLightning className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="text-sm font-black text-slate-900">التحديث السحابي المباشر (Cloud OTA Sync)</h4>
+                  {cloudStatus?.cloudConnected ? (
+                    <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                      <Wifi className="w-3.5 h-3.5" /> متصل بسحابة الإدارة
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
+                      <WifiOff className="w-3.5 h-3.5" /> جاهز للفحص السحابي
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 font-medium mt-1">
+                  فحص وتثبيت التحديثات الجديدة الصادرة من الإدارة مباشرة عبر السحابة بنقرة زر واحدة دون الحاجة لتحميل ملفات يدوياً.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCloudOTAUpdate}
+              disabled={isCloudUpdating || isUploading}
+              className="w-full md:w-auto px-5 py-2.5 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 shrink-0 active:scale-95 disabled:opacity-50 cursor-pointer shadow-xs"
+            >
+              {isCloudUpdating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                  <span>جاري المزامنة والتحديث...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 text-amber-400" />
+                  <span>تحديث النظام سحابياً الآن</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Manual Package Upload Card */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#004d2e] flex items-center justify-center border border-emerald-100">
+                  <UploadCloud className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">رفع وتثبيت حزمة التحديث يدوياً</h3>
+                  <p className="text-xs text-slate-500 font-medium mt-0.5">
+                    تثبيت ملف التحديث (.zip) مع الحفاظ التام 100% على الأسعار وقاعدة البيانات
+                  </p>
+                </div>
+              </div>
+
+              <span className="text-xs font-black text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-100">
+                أمان وتوافق تام 100%
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed font-medium">
+              إذا استلمت ملف تحديث (.zip) من الإدارة أو من المنصة، قم باختياره أو سحبه أدناه ليتم تطبيقه على النظام فورياً.
+            </p>
+
+            {/* Dropzone Area */}
+            {!selectedFile ? (
+              <div
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className={`border-2 border-dashed rounded-xl p-8 text-center transition cursor-pointer flex flex-col items-center justify-center gap-2.5 ${
+                  isDragging 
+                    ? 'border-emerald-600 bg-emerald-50/50' 
+                    : 'border-slate-200 hover:border-slate-300 bg-slate-50/60'
+                }`}
+              >
+                <div className="w-12 h-12 rounded-full bg-white shadow-xs flex items-center justify-center text-slate-500 border border-slate-200">
+                  <FileArchive className="w-6 h-6 text-emerald-700" />
+                </div>
+                <div>
+                  <span className="text-xs font-black text-slate-800 block">اضغط لاختيار ملف التحديث (.zip) أو اسحبه هنا</span>
+                  <span className="text-[11px] text-slate-400 font-medium">يدعم ملفات ZIP الخاصة بالتحديثات البرمجية</span>
+                </div>
+              </div>
+            ) : (
+              /* Selected File Preview Card */
+              <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3 animate-in fade-in">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center">
+                      <FileCheck className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <span className="text-xs font-black text-slate-800 block truncate max-w-xs" dir="ltr">
+                        {selectedFile.name}
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        {formatBytes(selectedFile.size)} · حزمة جاهزة للتطبيق
+                      </span>
+                    </div>
+                  </div>
+
+                  {!isUploading && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFile(null)}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded transition cursor-pointer"
+                      title="إلغاء الملف المختار"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Progress bar during upload */}
+                {isUploading && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                      <span>{statusStep}</span>
+                      <span className="font-mono text-emerald-700">{uploadProgress}%</span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                      <div 
+                        className="h-full bg-[#004d2e] transition-all duration-300" 
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleInstallNewVersion}
+              disabled={!selectedFile || isUploading}
+              className={`w-full py-3 px-4 rounded-xl font-black text-xs transition flex items-center justify-center gap-2 shadow-xs cursor-pointer ${
+                selectedFile && !isUploading
+                  ? 'bg-[#004d2e] hover:bg-[#003822] text-white active:scale-95'
+                  : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+              }`}
+            >
+              {isUploading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-white" />
+                  <span>جاري تثبيت الإصدار الجديد ({uploadProgress}%)...</span>
+                </>
+              ) : (
+                <>
+                  <UploadCloud className="w-4 h-4" />
+                  <span>تثبيت التحديث الآن 🚀</span>
+                </>
+              )}
+            </button>
+          </div>
+
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SUB-TAB 4: BACKUPS & RESTORE */}
+      {/* ========================================================================= */}
+      {activeSubTab === 'backup' && (
+        <div className="space-y-5 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+            <div>
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <Database className="w-5 h-5 text-slate-700" />
+                <span>إدارة النسخ الاحتياطي واستعادة قاعدة البيانات</span>
+              </h3>
+              <p className="text-xs text-slate-500 font-medium mt-1">
+                حفظ نسخة احتياطية فورية من كافة أسعار الصرف، العملات، الإعدادات، ومعلومات المكتب لاستعادتها في أي وقت.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              
+              {/* Card 1: Download JSON Backup */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-xs">
+                    <ArrowDownToLine className="w-4 h-4 text-emerald-700" />
+                    <span>تصدير نسخة احتياطية (JSON)</span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    حفظ ملف JSON فوري يحوي جميع بيانات وأسعار العملات ومعلومات المكتب الحالية، يمكنك تخزينه كأرشيف آمن.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadBackup}
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  <Download className="w-4 h-4 text-slate-300" />
+                  <span>تنزيل النسخة الاحتياطية الآن</span>
+                </button>
+              </div>
+
+              {/* Card 2: Restore JSON Backup */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-slate-900 font-black text-xs">
+                    <Upload className="w-4 h-4 text-indigo-700" />
+                    <span>استعادة نسخة احتياطية سابقة</span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                    استيراد ملف JSON احتياطي لاسترجاع الأسعار وقائمة العملات السابقة مع نافذة معاينة ذكية للتأكد قبل التطبيق.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => restoreFileInputRef.current?.click()}
+                  className="w-full py-2.5 px-4 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                >
+                  <Upload className="w-4 h-4 text-indigo-200" />
+                  <span>اختيار ملف للاستعادة (.json)</span>
+                </button>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Backup Preview & Confirmation Modal */}
+      {restoreModalData && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 text-slate-900 max-w-lg w-full shadow-xl space-y-4 animate-in fade-in">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-emerald-50 rounded-xl text-[#004d2e]">
+                  <FileCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm text-slate-900">تأكيد استعادة النسخة الاحتياطية</h3>
+                  <p className="text-[11px] text-slate-500 font-mono">{restoreModalData.filename}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestoreModalData(null)}
+                className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200/80 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-slate-600">
+                <span>سعر الدولار بالنسخة:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {restoreModalData.data.usdData?.buy100 || 0} / {restoreModalData.data.usdData?.sell100 || 0}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span>عدد العملات المسجلة:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {restoreModalData.data.currencies?.length || 0} عملة
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span>اسم الشركة:</span>
+                <span className="font-bold text-slate-900">
+                  {restoreModalData.data.shopInfo?.name || 'غير محدد'}
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-900 leading-relaxed font-medium">
+              ⚠️ تنبيه: استعادة النسخة الاحتياطية ستقوم باستبدال الأسعار الحالية بالأسعار الموجودة في هذا الملف فورياً مع حفظ نسخة أرشيفية تلقائية.
+            </div>
+
+            {restoreError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2 font-bold">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{restoreError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setRestoreModalData(null)}
+                disabled={isRestoringBackup}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-xs transition cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRestoreBackup}
+                disabled={isRestoringBackup}
+                className="px-5 py-2 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl font-black text-xs transition flex items-center gap-2 shadow-xs cursor-pointer"
+              >
+                {isRestoringBackup ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري الاستعادة...</span>
+                  </>
+                ) : (
+                  <span>تأكيد الاستعادة الآن</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};

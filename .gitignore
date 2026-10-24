@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# SSL & Security Credentials (Never commit private keys or certificates)
+*.key
+*.pfx
+*.p12
+*.pem
+certs/
+ssl/
+private/
+

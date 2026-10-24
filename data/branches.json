@@ -1,0 +1,48 @@
+[
+  {
+    "name": "الفرع الرئيسي",
+    "slug": "main",
+    "subtitle": "شركة عطاء الغري للصرافة",
+    "shopInfo": {
+      "name": "الفرع الرئيسي",
+      "subTitle": "شركة عطاء الغري للصرافة",
+      "phone": "0770 123 4567",
+      "location": "النجف - حي السلام",
+      "tickerText": "ملاحظة: الأسعار متغيرة بحسب حركة البورصة المحلية والأنباء الاقتصادية. يرجى التأكد عند إجراء التحويل.",
+      "logoIcon": "Building2",
+      "showOfficialRate": false,
+      "showTicker": true,
+      "showGoldSection": false,
+      "pinCode": "1234",
+      "tickerSpeedSeconds": 55,
+      "fontFamily": "cairo",
+      "fontSize": "normal",
+      "fontSizePx": 16,
+      "fontWeight": "bold"
+    },
+    "createdAt": "2026-09-20T09:14:16.000Z"
+  },
+  {
+    "name": "شركة عطاء الغري/ فرع حي المثنى",
+    "slug": "muthanna",
+    "subtitle": "فرع حي المثنى",
+    "shopInfo": {
+      "name": "شركة عطاء الغري/ فرع حي المثنى",
+      "subTitle": "أسعار الصرف والعملات الأجنبية المباشرة",
+      "phone": "07801033338 | 07801033344",
+      "location": "النجف الأشرف - حي المثنى",
+      "tickerText": "ملاحظة: الأسعار متغيرة بحسب حركة البورصة المحلية والأنباء الاقتصادية. يرجى التأكد عند إجراء التحويل.",
+      "logoIcon": "Building2",
+      "showOfficialRate": false,
+      "showTicker": true,
+      "showGoldSection": false,
+      "pinCode": "1234",
+      "fontFamily": "cairo",
+      "fontSize": "normal",
+      "fontSizePx": 16,
+      "fontWeight": "bold",
+      "tickerSpeedSeconds": 25
+    },
+    "createdAt": "2026-09-21T10:49:45.402Z"
+  }
+]
