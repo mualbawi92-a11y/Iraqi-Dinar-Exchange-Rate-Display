@@ -14,6 +14,7 @@ import {
   Download
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import { CustomTvApkExportModal } from './CustomTvApkExportModal';
 
 export interface BranchLinkItem {
   name: string;
@@ -88,8 +89,10 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [qrCodeUrls, setQrCodeUrls] = useState<Record<string, string>>({});
   const [branchItems, setBranchItems] = useState<BranchLinkItem[]>(DEFAULT_BRANCH_ITEMS);
-  // Allow toggling domain between the current browser origin (default, always active) and the official HTTPS domain (ataarates.net)
   const [useProductionDomain, setUseProductionDomain] = useState<boolean>(false);
+  const [isApkModalOpen, setIsApkModalOpen] = useState<boolean>(false);
+  const [selectedApkBranchSlug, setSelectedApkBranchSlug] = useState<string>('main');
+  const [selectedApkDisplayUrl, setSelectedApkDisplayUrl] = useState<string>('');
 
   // Determine origins
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://ataarates.net';
@@ -202,7 +205,7 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
 
   const openDisplayScreen = (slug: string) => {
     // If the user is on the preview/dev container, opening current origin ensures it works immediately
-    const targetUrl = `${origin}${pathname}/#display?branch=${slug}`;
+    const targetUrl = `${origin}${pathname}/?display=true&branch=${encodeURIComponent(slug)}#display`;
     window.open(targetUrl, '_blank');
   };
 
@@ -374,15 +377,19 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
                       <span>فتح الشاشة</span>
                     </button>
 
-                    <a
-                      href={`/api/system/download-android-tv-apk?branch=${encodeURIComponent(branch.slug)}&branchName=${encodeURIComponent(branch.name)}&company=${encodeURIComponent(branch.subtitle || shopInfo?.name || '')}`}
-                      download={`ATAA-Rates-TV-${branch.name.replace(/\s+/g, '_')}.apk`}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedApkBranchSlug(branch.slug);
+                        setSelectedApkDisplayUrl(displayUrl);
+                        setIsApkModalOpen(true);
+                      }}
                       className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow-2xs shrink-0 cursor-pointer"
-                      title={`تحميل ملف APK مخصص ومبرمج لشاشة تلفزيون ${branch.name}`}
+                      title={`تخصيص وتنزيل ملف APK لشاشة تلفزيون ${branch.name}`}
                     >
                       <Tv className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>تحميل APK للفرع 📺</span>
-                    </a>
+                      <span>تخصيص وتنزيل APK للفرع 📺</span>
+                    </button>
                   </div>
                 </div>
 
@@ -491,6 +498,15 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
         </div>
 
       </div>
+
+      {/* Branch-Specific Custom Android TV APK Modal */}
+      <CustomTvApkExportModal
+        isOpen={isApkModalOpen}
+        onClose={() => setIsApkModalOpen(false)}
+        shopInfo={shopInfo}
+        defaultBranchSlug={selectedApkBranchSlug}
+        initialUrl={selectedApkDisplayUrl}
+      />
     </div>
   );
 };

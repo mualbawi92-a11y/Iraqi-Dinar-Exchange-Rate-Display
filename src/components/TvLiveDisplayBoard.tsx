@@ -250,7 +250,7 @@ export const TvLiveDisplayBoard: React.FC<TvLiveDisplayBoardProps> = ({
               
               <div className={`w-px h-5 ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`}></div>
 
-              {/* 2. Automatic 30s Countdown Timer Badge (مؤشر عداد تلقائي لفحص البيانات - ليس زراً) */}
+              {/* 2. Automatic 30s Countdown Timer Badge */}
               <div 
                 className={`font-mono font-black text-xs sm:text-sm px-2.5 py-0.5 rounded-xl border shadow-2xs select-none ${
                   isDark 
@@ -260,6 +260,23 @@ export const TvLiveDisplayBoard: React.FC<TvLiveDisplayBoardProps> = ({
               >
                 {refreshSecondsLeft}ث
               </div>
+
+              {/* 3. Control Panel Quick Return / Admin access */}
+              {onRequestAdminAccess && (
+                <button
+                  type="button"
+                  onClick={onRequestAdminAccess}
+                  title="الرجوع إلى لوحة التحكم والإدارة"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-black transition cursor-pointer shadow-2xs ${
+                    isDark 
+                      ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700' 
+                      : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                  }`}
+                >
+                  <span className="hidden sm:inline">لوحة التحكم</span>
+                  <span className="text-[10px]">⚙️</span>
+                </button>
+              )}
 
             </div>
           </div>
@@ -440,8 +457,8 @@ export const TvLiveDisplayBoard: React.FC<TvLiveDisplayBoardProps> = ({
               </div>
             </div>
 
-            {/* Mobile Scrollable Body for all currencies */}
-            <div className={`flex-1 min-h-0 flex flex-col justify-start divide-y overflow-y-auto ${
+            {/* Mobile Scrollable Body for all currencies (Only this scrolls smoothly) */}
+            <div className={`flex-1 min-h-0 flex flex-col justify-start divide-y overflow-y-auto overscroll-contain touch-pan-y ${
               isDark ? 'divide-slate-800/80' : isSky ? 'divide-sky-100' : 'divide-slate-200'
             }`}>
               {enabledCurrencies.map((c, idx) => {

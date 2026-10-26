@@ -8,20 +8,28 @@ import { FlagIcon } from './Flags';
 interface AddCurrencyModalProps {
   isOpen: boolean;
   onClose: () => void;
-  existingCurrencies: CurrencyItem[];
+  existingCurrencies?: CurrencyItem[];
+  currencies?: CurrencyItem[];
   usdRateData?: UsdRateData;
-  onAddCurrency: (currency: CurrencyItem) => void;
+  onAddCurrency?: (currency: CurrencyItem) => void;
+  setCurrencies?: React.Dispatch<React.SetStateAction<CurrencyItem[]>>;
+  onSaveSuccess?: (msg?: any, data?: any) => Promise<any> | void;
 }
 
 export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
   isOpen,
   onClose,
   existingCurrencies,
+  currencies,
   usdRateData,
   onAddCurrency,
+  setCurrencies,
+  onSaveSuccess,
 }) => {
+  const safeCurrencies = existingCurrencies || currencies || [];
   const [mode, setMode] = useState<'presets' | 'custom'>('presets');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
   // Custom Form state
   const [nameAr, setNameAr] = useState<string>('');
@@ -50,9 +58,10 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
   const calculatedBuyIqdFromUsd = buyPriceUsdNum >= 1 ? Math.round(buyPriceUsdNum * usdBuyPerDollar) : Number((buyPriceUsdNum * usdBuyPerDollar).toFixed(12));
   const calculatedSellIqdFromUsd = sellPriceUsdNum >= 1 ? Math.round(sellPriceUsdNum * usdSellPerDollar) : Number((sellPriceUsdNum * usdSellPerDollar).toFixed(12));
 
-  const existingCodes = new Set(existingCurrencies.map((c) => c.code.toUpperCase()));
+  const existingCodes = new Set(safeCurrencies.map((c) => c?.code ? c.code.toUpperCase() : ''));
 
   const filteredPresets = POPULAR_PRESETS.filter((p) => {
+    if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
     return (
@@ -62,7 +71,9 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
     );
   });
 
-  const handleSelectPreset = (preset: PresetCurrency) => {
+  const unaddedPresets = POPULAR_PRESETS.filter((p) => !existingCodes.has(p.code.toUpperCase()));
+
+  const handleSelectPreset = async (preset: PresetCurrency) => {
     const approxBuyUsd = Number((preset.defaultBuy / usdBuyPerDollar).toFixed(2));
     const approxSellUsd = Number((preset.defaultSell / usdSellPerDollar).toFixed(2));
 
@@ -85,11 +96,85 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
       isGold: preset.isGold,
     };
 
-    onAddCurrency(newCurrency);
+    if (onAddCurrency) {
+      onAddCurrency(newCurrency);
+    } else if (setCurrencies) {
+      const updated = [...safeCurrencies, newCurrency];
+      setCurrencies(updated);
+      if (onSaveSuccess) {
+        await onSaveSuccess(`تمت إضافة عملة ${newCurrency.nameAr} بنجاح ✅`, { currencies: updated });
+      }
+    }
     onClose();
   };
 
-  const handleCreateCustom = (e: React.FormEvent) => {
+  const handleAddAllRemaining = async () => {
+    if (unaddedPresets.length === 0) return;
+
+    const newItems: CurrencyItem[] = unaddedPresets.map((preset, idx) => {
+      const approxBuyUsd = Number((preset.defaultBuy / usdBuyPerDollar).toFixed(2));
+      const approxSellUsd = Number((preset.defaultSell / usdSellPerDollar).toFixed(2));
+      return {
+        id: `curr_${preset.code.toLowerCase()}_${Date.now()}_${idx}`,
+        code: preset.code,
+        nameAr: preset.nameAr,
+        nameEn: preset.nameEn,
+        flag: preset.flag,
+        buyPrice: preset.defaultBuy,
+        sellPrice: preset.defaultSell,
+        buyPriceUsd: approxBuyUsd,
+        sellPriceUsd: approxSellUsd,
+        priceCalculationMode: 'usd_rate',
+        unit: preset.unit,
+        unitNameAr: preset.unitNameAr,
+        trend: 'stable',
+        lastUpdated: new Date().toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }),
+        enabled: true,
+        isGold: preset.isGold,
+      };
+    });
+
+    if (setCurrencies) {
+      const updated = [...safeCurrencies, ...newItems];
+      setCurrencies(updated);
+      if (onSaveSuccess) {
+        await onSaveSuccess(`تمت إضافة ${newItems.length} عملة بنجاح ✅`, { currencies: updated });
+      }
+    } else if (onAddCurrency) {
+      newItems.forEach(item => onAddCurrency(item));
+    }
+    onClose();
+  };
+
+  const handlePickPresetForCustom = (presetCode: string) => {
+    const preset = POPULAR_PRESETS.find(p => p.code === presetCode);
+    if (!preset) return;
+    setNameAr(preset.nameAr);
+    setNameEn(preset.nameEn);
+    setCode(preset.code);
+    setFlag(preset.flag);
+    setUnit(preset.unit);
+    setUnitNameAr(preset.unitNameAr);
+    setIsGold(!!preset.isGold);
+    setBuyPriceStr(String(preset.defaultBuy));
+    setSellPriceStr(String(preset.defaultSell));
+    const buyUsd = Number((preset.defaultBuy / usdBuyPerDollar).toFixed(2));
+    const sellUsd = Number((preset.defaultSell / usdSellPerDollar).toFixed(2));
+    setBuyPriceUsdStr(String(buyUsd));
+    setSellPriceUsdStr(String(sellUsd));
+  };
+
+  const CATEGORIES = [
+    { id: 'all', label: 'الكل (جميع العملات والمعادن)' },
+    { id: 'gulf', label: 'الخليج العربي 🇸🇦' },
+    { id: 'arab', label: 'العربية والإقليمية 🇪🇬' },
+    { id: 'major', label: 'العالمية الرئيسية 🇪🇺' },
+    { id: 'asia', label: 'الآسيوية والدولية 🇯🇵' },
+    { id: 'metals', label: 'الذهب والمعادن 🏅' },
+    { id: 'crypto', label: 'الرقمية و USDT ⚡' },
+  ];
+
+  const handleCreateCustom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nameAr.trim() || !code.trim()) return;
 
@@ -118,7 +203,15 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
       isGold,
     };
 
-    onAddCurrency(newCurrency);
+    if (onAddCurrency) {
+      onAddCurrency(newCurrency);
+    } else if (setCurrencies) {
+      const updated = [...safeCurrencies, newCurrency];
+      setCurrencies(updated);
+      if (onSaveSuccess) {
+        await onSaveSuccess(`تمت إضافة عملة ${newCurrency.nameAr} بنجاح ✅`, { currencies: updated });
+      }
+    }
     onClose();
   };
 
@@ -178,6 +271,49 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
           {mode === 'presets' ? (
             <div className="space-y-4">
               
+              {/* Category Filter Chips */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                      selectedCategory === cat.id
+                        ? 'bg-[#008751] text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Bulk Add All Button if there are unadded currencies */}
+              {unaddedPresets.length > 0 && (
+                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-[#008751] shrink-0" />
+                    <div>
+                      <div className="text-xs font-black text-emerald-950">
+                        متاح {unaddedPresets.length} عملة ومعدن غير مضافة في شاشتك حالياً
+                      </div>
+                      <div className="text-[11px] text-emerald-700">
+                        يمكنك إضافة جميع العملات العالمية والعربية والخليجية والمعادن دفعة واحدة وبضغطة زر.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddAllRemaining}
+                    className="w-full sm:w-auto px-4 py-2 bg-[#008751] hover:bg-emerald-700 text-white rounded-lg text-xs font-black shadow-xs flex items-center justify-center gap-1.5 shrink-0 transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>إضافة الكل دفعة واحدة ({unaddedPresets.length})</span>
+                  </button>
+                </div>
+              )}
+
               {/* Search Bar */}
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
@@ -185,7 +321,7 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ابحث بالاسم أو الرمز (مثل: جنيه، ريال، GBP، CAD...)"
+                  placeholder="ابحث بالاسم أو الرمز (مثل: جنيه، ريال، يورو، ذهب، USDT، CAD...)"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl pr-10 pl-4 py-2.5 text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500 shadow-2xs"
                 />
               </div>
@@ -242,6 +378,25 @@ export const AddCurrencyModal: React.FC<AddCurrencyModalProps> = ({
             /* Custom Currency Form */
             <form onSubmit={handleCreateCustom} className="space-y-4">
               
+              {/* Quick Template Picker */}
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  ⚡ تعبئة سريعة من عملة نموذجية (اختياري للتسهيل):
+                </label>
+                <select
+                  onChange={(e) => handlePickPresetForCustom(e.target.value)}
+                  defaultValue=""
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 shadow-2xs"
+                >
+                  <option value="" disabled>-- اختر عملة لملء الحقول تلقائياً وتعديلها --</option>
+                  {POPULAR_PRESETS.map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.flag} {p.nameAr} ({p.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">

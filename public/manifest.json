@@ -1,25 +1,34 @@
 {
+  "id": "/",
   "name": "نظام أسعار الصرف - عطاء الغري",
   "short_name": "أسعار الصرف",
-  "start_url": "./",
-  "scope": "./",
+  "description": "شاشة وبوابة أسعار الصرف والعملات الأجنبية المباشرة",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "dir": "rtl",
   "lang": "ar",
-  "background_color": "#f8fafc",
+  "background_color": "#0a0f1d",
   "theme_color": "#008751",
   "icons": [
     {
-      "src": "./icons/icon-192.png",
+      "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "./icons/icon-512.png",
+      "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/app-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private long mLastBackPressTime = 0;
     private final AtomicBoolean mIsDiscovering = new AtomicBoolean(false);
     private String mActiveServerUrl = null;
+    private String mEmbeddedDisplayUrl = null;
 
     // Branch & Company state
     private String mBranchSlug = "main";
@@ -178,19 +179,43 @@ public class MainActivity extends Activity {
     private void loadEmbeddedApkConfig() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
-        // First check if custom branch config is embedded inside the APK file
+        // First check if custom branch config or custom URL is embedded inside the APK file
         String channelJson = readApkChannelData(this);
         if (channelJson != null && !channelJson.trim().isEmpty()) {
             try {
                 JSONObject json = new JSONObject(channelJson);
+                String customUrl = json.optString("displayUrl", "");
+                if (!customUrl.isEmpty()) {
+                    mEmbeddedDisplayUrl = customUrl;
+                    Log.i(TAG, "Direct embedded displayUrl found: " + mEmbeddedDisplayUrl);
+                }
                 String slug = json.optString("branchSlug", "");
                 String bName = json.optString("branchName", "");
                 String comp = json.optString("companyName", "");
-                if (!slug.isEmpty()) {
-                    mBranchSlug = slug;
-                    mBranchName = !bName.isEmpty() ? bName : slug;
-                    if (!comp.isEmpty()) mCompanyName = comp;
-                    Log.i(TAG, "Successfully loaded embedded APK branch config: " + mBranchSlug + " (" + mBranchName + ")");
+                if (!slug.isEmpty()) mBranchSlug = slug;
+                if (!bName.isEmpty()) mBranchName = bName;
+                if (!comp.isEmpty()) mCompanyName = comp;
+
+                // Auto parse branch slug from custom displayUrl if slug was default
+                if (mBranchSlug.equals("main") && !customUrl.isEmpty() && customUrl.contains("branch=")) {
+                    try {
+                        int idx = customUrl.indexOf("branch=");
+                        String s = customUrl.substring(idx + 7);
+                        int amp = s.indexOf('&');
+                        if (amp != -1) s = s.substring(0, amp);
+                        int hash = s.indexOf('#');
+                        if (hash != -1) s = s.substring(0, hash);
+                        if (!s.isEmpty()) {
+                            mBranchSlug = s;
+                            if (mBranchName.equals("الفرع الرئيسي")) {
+                                mBranchName = "فرع " + s;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                if (!mBranchSlug.isEmpty() || mEmbeddedDisplayUrl != null) {
+                    Log.i(TAG, "Successfully loaded embedded APK config. URL: " + mEmbeddedDisplayUrl + ", Branch: " + mBranchSlug);
                     return;
                 }
             } catch (Exception e) {
@@ -362,6 +387,20 @@ public class MainActivity extends Activity {
     }
 
     private void initConnectionFlow() {
+        // 1. Direct Launch: If APK was exported with an explicit user Display URL, launch directly!
+        if (mEmbeddedDisplayUrl != null && !mEmbeddedDisplayUrl.trim().isEmpty()) {
+            String target = mEmbeddedDisplayUrl.trim();
+            Log.i(TAG, "Launching directly with user-specified Display URL: " + target);
+            mStatusText.setText("جاري فتح شاشة أسعار (" + mBranchName + ")...");
+            showStatusBadge("🟢 " + mBranchName, false);
+            if (!target.contains("app=android_tv")) {
+                target += (target.contains("?") ? "&" : "?") + "app=android_tv";
+            }
+            mActiveServerUrl = target;
+            mWebView.loadUrl(target);
+            return;
+        }
+
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         final String savedUrl = prefs.getString(KEY_VERIFIED_URL, null);
 
@@ -692,7 +731,8 @@ public class MainActivity extends Activity {
      */
     private void showSettingsDialog() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String currentUrl = prefs.getString(KEY_VERIFIED_URL, mActiveServerUrl != null ? mActiveServerUrl : "192.168.1.50:3000");
+        String defaultFallback = "https://ataarates.net:8844/#display?branch=" + mBranchSlug;
+        String currentUrl = mEmbeddedDisplayUrl != null ? mEmbeddedDisplayUrl : prefs.getString(KEY_VERIFIED_URL, mActiveServerUrl != null ? mActiveServerUrl : defaultFallback);
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
         builder.setTitle("إعدادات شاشة التلفزيون والفرع - ATAA Rates TV");
@@ -700,8 +740,11 @@ public class MainActivity extends Activity {
         String ipInfo = getDeviceIpAddress();
         StringBuilder msg = new StringBuilder();
         msg.append("الفرع المخصص لهذه الشاشة: ").append(mBranchName).append(" (").append(mBranchSlug).append(")\n");
+        if (mEmbeddedDisplayUrl != null) {
+            msg.append("الرابط المبرمج للشاشة: ").append(mEmbeddedDisplayUrl).append("\n");
+        }
         msg.append("عنوان IP التلفزيون في الشبكة: ").append(ipInfo != null ? ipInfo : "غير متصل").append("\n\n");
-        msg.append("أدخل عنوان IP السيرفر مع المنفذ (مثال: 192.168.1.50:3000):");
+        msg.append("عنوان رابط شاشة العرض (HTTPS / IP):");
         builder.setMessage(msg.toString());
 
         final EditText input = new EditText(this);

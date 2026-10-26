@@ -12,19 +12,13 @@ export async function downloadAuthenticatedBlob(
   onProgress?: (percent: number, loadedMb: string, totalMb: string) => void,
   explicitFallbackUrl?: string
 ): Promise<void> {
-  // Determine automatic cloud fallback url if running on localhost / 127.0.0.1
+  // Determine automatic cloud fallback url if running on local/custom server (not on cloud platform)
   let calculatedFallbackUrl = explicitFallbackUrl;
-  if (!calculatedFallbackUrl && typeof window !== 'undefined') {
-    const isLocalhost = window.location.hostname === '127.0.0.1' || 
-                        window.location.hostname === 'localhost' ||
-                        window.location.hostname.startsWith('192.168.');
-    if (isLocalhost) {
-      if (url.startsWith('/')) {
-        calculatedFallbackUrl = `${CLOUD_FALLBACK_BASE}${url}`;
-      } else if (url.includes(':3000/')) {
-        const pathPart = url.substring(url.indexOf(':3000/') + 5);
-        calculatedFallbackUrl = `${CLOUD_FALLBACK_BASE}${pathPart}`;
-      }
+  if (typeof window !== 'undefined') {
+    const isCloudPlatform = window.location.hostname.includes('run.app') || window.location.hostname.includes('aistudio');
+    if (!isCloudPlatform) {
+      const pathOnly = url.startsWith('http') ? new URL(url).pathname + new URL(url).search : url;
+      calculatedFallbackUrl = `${CLOUD_FALLBACK_BASE}${pathOnly.startsWith('/') ? '' : '/'}${pathOnly}`;
     }
   }
 

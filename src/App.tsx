@@ -35,12 +35,36 @@ import { TickerBar } from './components/TickerBar';
 import { PosterExportModal } from './components/PosterExportModal';
 import { ExternalLinksModal } from './components/ExternalLinksModal';
 import { TvLiveDisplayBoard } from './components/TvLiveDisplayBoard';
+import { PwaMobileInstallGuide } from './components/PwaMobileInstallGuide';
 import { playUsdRateChangeAlert } from './utils/audioAlert';
 import { useDeviceDetector } from './utils/deviceDetector';
 
 import { CheckCircle2, AlertCircle, Radio } from 'lucide-react';
 
 const SYNC_CHANNEL_NAME = 'iraq_currency_exchange_sync_channel';
+
+// Helper to determine whether the current URL points to the Admin Control Panel
+const checkIsAdminRoute = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const url = new URL(window.location.href);
+    const path = url.pathname.toLowerCase();
+    const search = url.searchParams;
+    const hash = window.location.hash.toLowerCase();
+
+    return (
+      path.endsWith('/admin') ||
+      path.includes('/admin/') ||
+      search.get('view') === 'admin' ||
+      search.get('mode') === 'admin' ||
+      search.get('admin') === 'true' ||
+      hash === '#admin' ||
+      hash.includes('admin')
+    );
+  } catch (e) {
+    return false;
+  }
+};
 
 // Helper to determine whether the current URL points to the TV Display Screen
 const checkIsDisplayRoute = (): boolean => {
@@ -100,7 +124,8 @@ export default function App() {
     }
   });
 
-  // Default is 'admin-panel' (Main Root Home view), and 'display-main' when visiting /#display or /display
+  // 1. When opening via Screen Link (e.g. sent to clients or TV with ?display=true or #display) -> Open Price Screen (display-main)
+  // 2. When opening the program software normally -> Open Control Panel (admin-panel)
   const [viewMode, setViewMode] = useState<AppViewMode>(() =>
     checkIsDisplayRoute() ? 'display-main' : 'admin-panel'
   );
@@ -175,6 +200,9 @@ export default function App() {
       branchVersionsRef.current[branchKey] = serverState.version;
     }
 
+    const isUserTypingNow = !options?.force && typeof document !== 'undefined' && document.activeElement && 
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || (document.activeElement as HTMLElement).isContentEditable);
+
     if (serverState.usdData && typeof serverState.usdData === 'object') {
       const newBuy = Number(serverState.usdData.buy100);
       const newSell = Number(serverState.usdData.sell100);
@@ -198,11 +226,15 @@ export default function App() {
         lastUsdRateRef.current = { buy100: newBuy, sell100: newSell };
       }
 
-      setUsdData(serverState.usdData);
+      if (!isUserTypingNow) {
+        setUsdData(serverState.usdData);
+      }
     }
 
     if (serverState.currencies !== undefined && Array.isArray(serverState.currencies)) {
-      setCurrencies(serverState.currencies);
+      if (!isUserTypingNow) {
+        setCurrencies(serverState.currencies);
+      }
     }
 
     if (serverState.shopInfo && typeof serverState.shopInfo === 'object') {
@@ -584,9 +616,18 @@ export default function App() {
       }
     };
 
+    // Helper to check if user is actively typing in any input/textarea
+    const isUserTyping = () => {
+      if (typeof document === 'undefined') return false;
+      const active = document.activeElement;
+      if (!active) return false;
+      const tag = active.tagName.toLowerCase();
+      return tag === 'input' || tag === 'textarea' || (active as HTMLElement).isContentEditable;
+    };
+
     // 8. Safety Polling fallback (every 3.5 seconds) ensuring state consistency across all network conditions
     const livePollingInterval = setInterval(() => {
-      if (!isSavingRef.current) {
+      if (!isSavingRef.current && !isUserTyping()) {
         syncFromServer(activeBranch);
       }
     }, 3500);
@@ -595,7 +636,7 @@ export default function App() {
     const autoRefreshInterval = setInterval(() => {
       setRefreshCountdown((prev) => {
         if (prev <= 1) {
-          if (!isSavingRef.current) {
+          if (!isSavingRef.current && !isUserTyping()) {
             syncFromServer(activeBranch);
           }
           return 30;
@@ -606,12 +647,12 @@ export default function App() {
 
     // 10. Visibility and Focus listeners: Immediately sync when mobile screen wakes up or TV display refocuses
     const handleVisibilityChange = () => {
-      if (!document.hidden && !isSavingRef.current) {
+      if (!document.hidden && !isSavingRef.current && !isUserTyping()) {
         syncFromServer(activeBranch);
       }
     };
     const handleWindowFocus = () => {
-      if (!isSavingRef.current) {
+      if (!isSavingRef.current && !isUserTyping()) {
         syncFromServer(activeBranch);
       }
     };
@@ -693,17 +734,20 @@ export default function App() {
       const targetBranch = activeBranchRef.current || activeBranch || 'main';
       const url = new URL(window.location.href);
       url.searchParams.set('branch', targetBranch);
-      if (mode === 'display-main') {
-        url.searchParams.set('display', 'true');
-        window.history.pushState({}, '', `${url.pathname}?display=true&branch=${encodeURIComponent(targetBranch)}#display`);
+      if (mode === 'admin-panel') {
+        url.searchParams.set('admin', 'true');
+        url.searchParams.delete('display');
+        url.searchParams.delete('screen');
+        window.history.pushState({}, '', `${url.pathname}?admin=true&branch=${encodeURIComponent(targetBranch)}#admin`);
       } else {
-        if (window.location.hash) {
-          window.location.hash = '';
-        }
+        url.searchParams.delete('admin');
         url.searchParams.delete('mode');
         url.searchParams.delete('view');
         url.searchParams.delete('display');
         url.searchParams.delete('screen');
+        if (window.location.hash.includes('admin')) {
+          window.location.hash = '';
+        }
         window.history.pushState({}, '', `${url.pathname}?branch=${encodeURIComponent(targetBranch)}`);
       }
     } catch (e) {}
@@ -752,9 +796,9 @@ export default function App() {
     <div 
       className={`${
         viewMode === 'display-main' 
-          ? (deviceInfo.isMobile ? 'min-h-screen overflow-y-auto' : 'h-[100dvh] max-h-[100dvh] overflow-hidden')
-          : 'min-h-screen overflow-y-auto bg-[#f8fafc] text-slate-900'
-      } flex flex-col justify-between transition-colors duration-200`}
+          ? 'h-[100dvh] max-h-[100dvh] overflow-hidden' 
+          : 'h-screen max-h-screen overflow-hidden bg-[#f8fafc] text-slate-900'
+      } flex flex-col justify-between transition-colors duration-200 select-none`}
       style={{ 
         zoom: (deviceInfo.isMobile || isMobileLayout) ? '100%' : `${zoomLevel}%` 
       }}
@@ -778,7 +822,7 @@ export default function App() {
 
       {/* ADMIN CONTROL PANEL VIEW - DEDICATED FULL-SCREEN ENTERPRISE LAYOUT */}
       {viewMode === 'admin-panel' ? (
-        <div className="w-full flex-1 flex flex-col font-fam-cairo min-h-screen bg-[#f8fafc]">
+        <div className="w-full flex-1 flex flex-col font-fam-cairo h-full max-h-full overflow-hidden bg-[#f8fafc]">
           {!currentUser ? (
             <AdminLoginScreen
               users={users}
@@ -884,6 +928,11 @@ export default function App() {
           setIsExternalLinksOpen(false);
           navigateToView('admin-panel');
         }}
+      />
+
+      {/* PWA Mobile Installation Guide & Prompt */}
+      <PwaMobileInstallGuide 
+        currentViewName={viewMode === 'admin-panel' ? 'لوحة التحكم' : 'شاشة الأسعار'} 
       />
 
     </div>

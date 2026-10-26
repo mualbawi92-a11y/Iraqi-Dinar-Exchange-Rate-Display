@@ -693,9 +693,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   };
 
   return (
-    <div className="w-full min-h-screen bg-[#f8fafc] flex flex-col dir-rtl text-slate-800 font-fam-cairo">
+    <div className="w-full h-screen max-h-screen overflow-hidden bg-[#f8fafc] flex flex-col dir-rtl text-slate-800 font-fam-cairo">
       
-      {/* 1. TOP HEADER - EXACT DESIGN FROM USER IMAGE */}
+      {/* 1. TOP HEADER - EXACT DESIGN FROM USER IMAGE (FIXED AT TOP) */}
       <header className="sticky top-0 z-40 bg-[#007a55] h-16 px-4 sm:px-6 flex items-center justify-between shadow-md shrink-0 select-none">
         
         {/* Right side (RTL start): Hamburger button + Title + Subtitle */}
@@ -820,10 +820,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       </header>
 
       {/* 2. DUAL RIGHT SIDEBAR & WORKSPACE BODY */}
-      <div className="flex-1 flex flex-row min-h-[calc(100vh-64px)] overflow-hidden">
+      <div className="flex-1 flex flex-row h-[calc(100vh-64px)] max-h-[calc(100vh-64px)] overflow-hidden">
         
-        {/* GREEN VERTICAL ICON STRIP (Rightmost) */}
-        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-12 sm:w-14 bg-[#004d2e] shrink-0 text-white flex-col items-center py-4 gap-4 shadow-sm z-20 select-none`}>
+        {/* GREEN VERTICAL ICON STRIP (Rightmost - FIXED ON RIGHT) */}
+        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-12 sm:w-14 bg-[#004d2e] shrink-0 text-white flex-col items-center py-4 gap-4 shadow-sm z-20 select-none h-full overflow-y-auto no-scrollbar`}>
           <button
             type="button"
             onClick={() => setActiveTab('currencies')}
@@ -861,9 +861,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
           <button
             type="button"
-            onClick={() => window.open(currentDisplayUrl, '_blank')}
-            title="فتح شاشة التلفزيون المباشرة ↗"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-emerald-200/80 hover:bg-white/10 hover:text-white transition"
+            onClick={() => onBackToDisplay()}
+            title="معاينة شاشة العرض المباشرة ↗"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-emerald-200/80 hover:bg-white/10 hover:text-white transition cursor-pointer"
           >
             <Tv className="w-5 h-5" />
           </button>
@@ -880,8 +880,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           )}
         </aside>
 
-        {/* PRICE PROGRAM SIDEBAR MENU (Adjacent column with exact same font and styling) */}
-        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-56 sm:w-64 bg-[#fafafa] border-l border-slate-200 shrink-0 flex-col py-3 overflow-y-auto no-scrollbar select-none`}>
+        {/* PRICE PROGRAM SIDEBAR MENU (Adjacent column with exact same font and styling - FIXED ON RIGHT) */}
+        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-56 sm:w-64 bg-[#fafafa] border-l border-slate-200 shrink-0 flex-col py-3 overflow-y-auto no-scrollbar select-none h-full`}>
           <div className="px-3.5 py-1 text-[11px] font-black text-slate-400 uppercase tracking-wider">
             برنامج أسعار الصرف
           </div>
@@ -1156,7 +1156,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
               <button
                 type="button"
-                onClick={() => window.open(currentDisplayUrl, '_blank')}
+                onClick={() => onBackToDisplay()}
                 title={`معاينة شاشة العرض بث المباشر لـ (${activeBranchName})`}
                 className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 transition text-right cursor-pointer"
               >
@@ -1170,8 +1170,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
         </aside>
 
-        {/* MAIN WORKSPACE CANVAS (Left of Sidebars) */}
-        <div className="flex-1 min-w-0 bg-[#f8fafc] flex flex-col overflow-y-auto">
+        {/* MAIN WORKSPACE CANVAS (Left of Sidebars - ONLY THIS SCROLLS) */}
+        <div className="flex-1 min-w-0 bg-[#f8fafc] flex flex-col h-full overflow-y-auto">
           
           {/* WORKSPACE TOP ACTION BAR */}
           {activeTab === 'currencies' ? (

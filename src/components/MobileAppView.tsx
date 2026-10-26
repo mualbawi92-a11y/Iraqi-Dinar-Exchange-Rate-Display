@@ -156,10 +156,15 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   };
 
   // Local Form States
-  // USD Form State
-  const [usdBuy, setUsdBuy] = useState<number>(usdData.buy100);
-  const [usdSell, setUsdSell] = useState<number>(usdData.sell100);
+  // USD Form State - string based to prevent resetting/jumping while typing
+  const [usdBuyStr, setUsdBuyStr] = useState<string>(() => usdData.buy100 ? String(usdData.buy100) : '');
+  const [usdSellStr, setUsdSellStr] = useState<string>(() => usdData.sell100 ? String(usdData.sell100) : '');
   const [usdNotes, setUsdNotes] = useState<string>(usdData.notes || '');
+  const isEditingUsdRef = React.useRef(false);
+
+  // Direct Inline Currency Editing Drafts
+  const [currencyDrafts, setCurrencyDrafts] = useState<Record<string, string>>({});
+  const [hasUnsavedCurrencyChanges, setHasUnsavedCurrencyChanges] = useState<boolean>(false);
 
   // Shop Form State
   const [shopName, setShopName] = useState<string>(shopInfo.name || '');
@@ -240,11 +245,13 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Synchronize local states with incoming props
+  // Synchronize local states with incoming props (only when user is not actively typing)
   useEffect(() => {
-    setUsdBuy(usdData.buy100);
-    setUsdSell(usdData.sell100);
-    setUsdNotes(usdData.notes || '');
+    if (!isEditingUsdRef.current) {
+      setUsdBuyStr(usdData.buy100 ? String(usdData.buy100) : '');
+      setUsdSellStr(usdData.sell100 ? String(usdData.sell100) : '');
+      setUsdNotes(usdData.notes || '');
+    }
   }, [usdData]);
 
   useEffect(() => {
@@ -364,17 +371,46 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
   // Handle Save USD
   const handleSaveUsd = async () => {
+    isEditingUsdRef.current = false;
+    const bNum = parseFloat(toEnglishDigits(usdBuyStr)) || 0;
+    const sNum = parseFloat(toEnglishDigits(usdSellStr)) || 0;
     const updatedUsd = {
       ...usdData,
-      buy100: Number(usdBuy) || 0,
-      sell100: Number(usdSell) || 0,
+      buy100: bNum,
+      sell100: sNum,
       notes: usdNotes,
       lastUpdated: getCurrentTimeArabic()
     };
     setUsdData(updatedUsd);
-    addHistoryLog('تعديل سعر عملة', `تم تعديل سعر صرف الدولار: شراء ${usdBuy} د.ع - بيع ${usdSell} د.ع`);
+    addHistoryLog('تعديل سعر عملة', `تم تعديل سعر صرف الدولار: شراء ${bNum} د.ع - بيع ${sNum} د.ع`);
     await onSaveSuccess('تم حفظ سعر صرف الدولار بنجاح ✅', { usdData: updatedUsd });
     setCurrentScreen('menu');
+  };
+
+  // Direct Inline Currency Editing Handlers
+  const handleCurrencyInputChange = (id: string, field: 'buyPrice' | 'sellPrice', value: string) => {
+    setCurrencyDrafts(prev => ({ ...prev, [`${id}_${field}`]: value }));
+    setHasUnsavedCurrencyChanges(true);
+  };
+
+  const handleSaveAllCurrenciesDrafts = async () => {
+    const updated = currencies.map(c => {
+      const buyDraft = currencyDrafts[`${c.id}_buy`];
+      const sellDraft = currencyDrafts[`${c.id}_sell`];
+      const newBuy = buyDraft !== undefined ? (parseFloat(toEnglishDigits(buyDraft)) || 0) : c.buyPrice;
+      const newSell = sellDraft !== undefined ? (parseFloat(toEnglishDigits(sellDraft)) || 0) : c.sellPrice;
+      return {
+        ...c,
+        buyPrice: newBuy,
+        sellPrice: newSell,
+        lastUpdated: getCurrentTimeArabic()
+      };
+    });
+    setCurrencies(updated);
+    setCurrencyDrafts({});
+    setHasUnsavedCurrencyChanges(false);
+    addHistoryLog('تعديل أسعار العملات', 'تم تحديث أسعار العملات الأجنبية مباشرة من شاشة الموبايل');
+    await onSaveSuccess('تم حفظ وتحديث أسعار العملات بنجاح ✅', { currencies: updated });
   };
 
   // Handle Save Shop Info
@@ -902,67 +938,126 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
             </div>
 
-            {/* Add Currency Button */}
-            <button 
-              type="button"
-              onClick={() => setIsAddCurrencyModalOpen(true)}
-              className="w-full bg-[#004d2e] hover:bg-[#003822] text-white py-3 rounded-xl font-black text-xs shadow-md transition active:scale-98 flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" />
-              <span>إضافة عملة جديدة</span>
-            </button>
+            {/* Add Currency Button & Quick Save Bar */}
+            <div className="flex items-center gap-2">
+              <button 
+                type="button"
+                onClick={() => setIsAddCurrencyModalOpen(true)}
+                className="flex-1 bg-[#004d2e] hover:bg-[#003822] text-white py-2.5 rounded-xl font-black text-xs shadow-md transition active:scale-98 flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 stroke-[3]" />
+                <span>إضافة عملة جديدة</span>
+              </button>
+              {hasUnsavedCurrencyChanges && (
+                <button
+                  type="button"
+                  onClick={handleSaveAllCurrenciesDrafts}
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs shadow-md transition flex items-center gap-1.5 active:scale-95 animate-pulse cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  <span>حفظ الأسعار فورياً</span>
+                </button>
+              )}
+            </div>
+
+            {/* Direct Save Banner Notification */}
+            {hasUnsavedCurrencyChanges && (
+              <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-2.5 shadow-2xs flex items-center justify-between text-xs animate-in fade-in">
+                <span className="font-bold text-emerald-900 text-[11px]">
+                  ✍️ كتبت أسعار جديدة مباشرة! اضغط "حفظ" لتطبيقها فورياً.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrencyDrafts({});
+                    setHasUnsavedCurrencyChanges(false);
+                  }}
+                  className="text-slate-500 hover:text-slate-800 text-[11px] font-bold px-2 py-0.5 rounded-md hover:bg-slate-200 transition"
+                >
+                  إلغاء التعديلات
+                </button>
+              </div>
+            )}
 
             {/* Currencies Table matching screenshot */}
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
               <div className="grid grid-cols-12 bg-slate-50/90 text-slate-700 text-[11px] font-black py-2.5 px-3 border-b border-slate-200 text-center">
-                <div className="col-span-4 text-right">العملة</div>
-                <div className="col-span-3">سعر الشراء</div>
-                <div className="col-span-3">سعر البيع</div>
-                <div className="col-span-2">العمليات</div>
+                <div className="col-span-3 text-right">العملة</div>
+                <div className="col-span-4">سعر الشراء (مباشر)</div>
+                <div className="col-span-4">سعر البيع (مباشر)</div>
+                <div className="col-span-1">خيارات</div>
               </div>
 
               <div className="divide-y divide-slate-100">
-                {filteredCurrencies.map(c => (
-                  <div 
-                    key={c.id} 
-                    style={{ minHeight: `${tableRowHeightPx ? Math.max(34, tableRowHeightPx - 2) : 42}px` }}
-                    className="grid grid-cols-12 items-center py-2 px-3 text-xs hover:bg-slate-50/60 transition"
-                  >
-                    
-                    {/* Currency Name & Flag */}
-                    <div className="col-span-4 flex items-center gap-2 text-right min-w-0">
-                      <FlagIcon 
-                        code={c.code} 
-                        flagEmoji={c.flag} 
-                        className="w-6 h-4.5 rounded shadow-2xs border border-slate-200 object-cover shrink-0" 
-                      />
-                      <span className="font-mono font-black text-slate-900 text-xs">{c.code}</span>
-                    </div>
+                {filteredCurrencies.map(c => {
+                  const buyVal = currencyDrafts[`${c.id}_buy`] !== undefined 
+                    ? currencyDrafts[`${c.id}_buy`] 
+                    : (c.buyPrice !== undefined ? formatPreciseNumber(c.buyPrice) : '');
+                  const sellVal = currencyDrafts[`${c.id}_sell`] !== undefined 
+                    ? currencyDrafts[`${c.id}_sell`] 
+                    : (c.sellPrice !== undefined ? formatPreciseNumber(c.sellPrice) : '');
 
-                    {/* Buy Price */}
-                    <div className="col-span-3 text-center font-mono font-black text-emerald-700 text-xs">
-                      {formatNumber(c.buyPrice)}
-                    </div>
+                  return (
+                    <div 
+                      key={c.id} 
+                      style={{ minHeight: `${tableRowHeightPx ? Math.max(38, tableRowHeightPx - 2) : 44}px` }}
+                      className="grid grid-cols-12 items-center py-2 px-2.5 text-xs hover:bg-slate-50/60 transition gap-1.5"
+                    >
+                      {/* Currency Name & Flag */}
+                      <div className="col-span-3 flex items-center gap-1.5 text-right min-w-0">
+                        <FlagIcon 
+                          code={c.code} 
+                          flagEmoji={c.flag} 
+                          className="w-5 h-3.5 rounded shadow-2xs border border-slate-200 object-cover shrink-0" 
+                        />
+                        <span className="font-mono font-black text-slate-900 text-xs truncate">{c.code}</span>
+                      </div>
 
-                    {/* Sell Price */}
-                    <div className="col-span-3 text-center font-mono font-black text-rose-600 text-xs">
-                      {formatNumber(c.sellPrice)}
-                    </div>
+                      {/* Buy Price Direct Input */}
+                      <div className="col-span-4">
+                        <input 
+                          type="text"
+                          inputMode="decimal"
+                          value={buyVal}
+                          onChange={e => handleCurrencyInputChange(c.id, 'buyPrice', e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') handleSaveAllCurrenciesDrafts();
+                          }}
+                          placeholder="0"
+                          className="w-full text-center font-mono font-black text-xs text-emerald-700 bg-emerald-50/70 focus:bg-white border border-emerald-200 rounded-lg py-1 px-1 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition"
+                        />
+                      </div>
 
-                    {/* Action Edit Button */}
-                    <div className="col-span-2 flex items-center justify-center">
-                      <button 
-                        type="button"
-                        onClick={() => openEditCurrencyModal(c)}
-                        className="w-7 h-7 rounded-lg border border-emerald-500/40 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center transition active:scale-95 cursor-pointer shadow-2xs"
-                        title="تعديل السعر"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                      {/* Sell Price Direct Input */}
+                      <div className="col-span-4">
+                        <input 
+                          type="text"
+                          inputMode="decimal"
+                          value={sellVal}
+                          onChange={e => handleCurrencyInputChange(c.id, 'sellPrice', e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') handleSaveAllCurrenciesDrafts();
+                          }}
+                          placeholder="0"
+                          className="w-full text-center font-mono font-black text-xs text-rose-600 bg-rose-50/70 focus:bg-white border border-rose-200 rounded-lg py-1 px-1 outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500 transition"
+                        />
+                      </div>
 
-                  </div>
-                ))}
+                      {/* Action Edit Button */}
+                      <div className="col-span-1 flex items-center justify-center">
+                        <button 
+                          type="button"
+                          onClick={() => openEditCurrencyModal(c)}
+                          className="w-6 h-6 rounded-md border border-slate-200 bg-slate-50 hover:bg-emerald-50 text-slate-500 hover:text-emerald-700 flex items-center justify-center transition active:scale-95 cursor-pointer shadow-2xs"
+                          title="تعديل التفاصيل والتفعيل"
+                        >
+                          <Edit className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -982,7 +1077,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
               </div>
               <div className="text-xs font-bold text-slate-500">سعر الدولار الحالي</div>
               <div className="text-3xl font-black font-mono text-[#004d2e] mt-1 tracking-tight">
-                {formatNumber(usdBuy || 1320)} <span className="text-sm font-sans text-slate-500">د.ع</span>
+                {formatNumber(parseFloat(toEnglishDigits(usdBuyStr)) || usdData.buy100 || 1320)} <span className="text-sm font-sans text-slate-500">د.ع</span>
               </div>
             </div>
 
@@ -994,9 +1089,14 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <label className="block text-xs font-black text-slate-700 mb-1">سعر الشراء</label>
                 <div className="relative">
                   <input 
-                    type="number"
-                    value={usdBuy || ''}
-                    onChange={e => setUsdBuy(Number(e.target.value))}
+                    type="text"
+                    inputMode="numeric"
+                    value={usdBuyStr}
+                    onFocus={() => { isEditingUsdRef.current = true; }}
+                    onChange={e => {
+                      isEditingUsdRef.current = true;
+                      setUsdBuyStr(e.target.value);
+                    }}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 pr-3 pl-12 text-sm font-black font-mono text-slate-900 outline-none focus:border-emerald-500 focus:bg-white transition"
                     placeholder="157000"
                   />
@@ -1009,9 +1109,14 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <label className="block text-xs font-black text-slate-700 mb-1">سعر البيع</label>
                 <div className="relative">
                   <input 
-                    type="number"
-                    value={usdSell || ''}
-                    onChange={e => setUsdSell(Number(e.target.value))}
+                    type="text"
+                    inputMode="numeric"
+                    value={usdSellStr}
+                    onFocus={() => { isEditingUsdRef.current = true; }}
+                    onChange={e => {
+                      isEditingUsdRef.current = true;
+                      setUsdSellStr(e.target.value);
+                    }}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 pr-3 pl-12 text-sm font-black font-mono text-slate-900 outline-none focus:border-emerald-500 focus:bg-white transition"
                     placeholder="158000"
                   />
@@ -2468,8 +2573,17 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       <AddCurrencyModal
         isOpen={isAddCurrencyModalOpen}
         onClose={() => setIsAddCurrencyModalOpen(false)}
+        existingCurrencies={currencies}
         currencies={currencies}
+        usdRateData={usdData}
         setCurrencies={setCurrencies}
+        onAddCurrency={async (newCurrency) => {
+          const updated = [...currencies, newCurrency];
+          setCurrencies(updated);
+          setIsAddCurrencyModalOpen(false);
+          addHistoryLog('إضافة عملة جديدة', `تمت إضافة عملة ${newCurrency.nameAr} (${newCurrency.code})`);
+          await onSaveSuccess(`تمت إضافة عملة ${newCurrency.nameAr} بنجاح ✅`, { currencies: updated });
+        }}
         onSaveSuccess={async (msg, data) => {
           setIsAddCurrencyModalOpen(false);
           await onSaveSuccess(msg, data);

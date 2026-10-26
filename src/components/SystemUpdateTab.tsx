@@ -31,6 +31,7 @@ import { PriceHistoryLog } from '../types';
 import { getActiveApiBaseUrl } from '../utils/api';
 import { downloadAuthenticatedBlob } from '../utils/fileDownloader';
 import { ClientLicensesManager } from './ClientLicensesManager';
+import { CustomTvApkExportModal } from './CustomTvApkExportModal';
 
 interface SystemUpdateTabProps {
   onUpdateSuccess?: () => void;
@@ -70,6 +71,7 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     { slug: 'muthanna', name: 'فرع المثنى' },
     { slug: 'kufa', name: 'فرع الكوفة' },
   ]);
+  const [isCustomTvApkModalOpen, setIsCustomTvApkModalOpen] = useState<boolean>(false);
 
   const [localModeOverride, setLocalModeOverride] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -999,24 +1001,20 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
                 <div className="flex items-center gap-2 pt-1 flex-wrap sm:flex-nowrap">
                   <button
                     type="button"
-                    onClick={handleExportAndroidTvApk}
-                    className="flex-1 py-2.5 px-4 bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                    onClick={() => setIsCustomTvApkModalOpen(true)}
+                    className="flex-1 py-3 px-4 bg-gradient-to-r from-sky-600 via-blue-600 to-sky-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-md hover:shadow-sky-500/20"
                   >
-                    <Download className="w-4 h-4 text-sky-200" />
-                    <span>
-                      {apkTargetBranch === 'all'
-                        ? 'تحميل تطبيق التلفزيون العام (APK) 📺'
-                        : `تحميل APK خاص بـ (${availableBranches.find(b => b.slug === apkTargetBranch)?.name || apkTargetBranch}) 📺`}
-                    </span>
+                    <Tv className="w-4 h-4 text-sky-200" />
+                    <span>تصدير وتخصيص تطبيق التلفزيون (برابط الشاشة والفرع) 📺</span>
                   </button>
                   <a
-                    href={apkTargetBranch === 'all' ? '/ATAA-Rates-TV.apk' : `/api/system/download-android-tv-apk?branch=${encodeURIComponent(apkTargetBranch)}&branchName=${encodeURIComponent(availableBranches.find(b => b.slug === apkTargetBranch)?.name || '')}`}
-                    download={apkTargetBranch === 'all' ? 'ATAA-Rates-TV.apk' : `ATAA-Rates-TV-${(availableBranches.find(b => b.slug === apkTargetBranch)?.name || apkTargetBranch).replace(/\s+/g, '_')}.apk`}
-                    className="px-4 py-2.5 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
-                    title="تحميل مباشر سريع للمتصفح"
+                    href="/ATAA-Rates-TV.apk"
+                    download="ATAA-Rates-TV.apk"
+                    className="px-4 py-3 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
+                    title="تنزيل مباشر للنسخة العامة (USB)"
                   >
                     <ArrowDownToLine className="w-4 h-4 text-sky-700" />
-                    <span>تنزيل مباشر (USB)</span>
+                    <span>تنزيل النسخة العامة</span>
                   </a>
                 </div>
               </div>
@@ -1347,6 +1345,14 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Custom Android TV APK Export Modal */}
+      <CustomTvApkExportModal
+        isOpen={isCustomTvApkModalOpen}
+        onClose={() => setIsCustomTvApkModalOpen(false)}
+        shopInfo={systemInfo}
+        defaultBranchSlug={apkTargetBranch !== 'all' ? apkTargetBranch : 'main'}
+      />
 
     </div>
   );

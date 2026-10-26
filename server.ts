@@ -1348,7 +1348,7 @@ async function startServer() {
     }
   }
 
-  // Dedicated Android TV APK Download Endpoint with Custom Branch & Company Support
+  // Dedicated Android TV APK Download Endpoint with Custom URL, Branch & Company Support
   app.get([
     "/api/system/download-android-tv-apk",
     "/api/system/download-android-tv-apk/",
@@ -1368,27 +1368,49 @@ async function startServer() {
         return res.status(404).json({ success: false, error: "ملف تطبيق التلفزيون غير موجود على السيرفر" });
       }
 
-      const branchSlug = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
-      const branchName = typeof req.query.branchName === 'string' ? req.query.branchName.trim() : '';
+      let rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : (typeof req.query.displayUrl === 'string' ? req.query.displayUrl.trim() : '');
+      let branchSlug = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+      let branchName = typeof req.query.branchName === 'string' ? req.query.branchName.trim() : '';
       const company = typeof req.query.company === 'string' ? req.query.company.trim() : '';
       const licenseKey = typeof req.query.licenseKey === 'string' ? req.query.licenseKey.trim() : '';
 
+      // If user provided a displayUrl, ensure proper http/https scheme and extract branch if present
+      if (rawUrl && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+        rawUrl = 'https://' + rawUrl;
+      }
+      if (rawUrl && !branchSlug) {
+        const branchMatch = rawUrl.match(/[?&]branch=([a-zA-Z0-9_-]+)/);
+        if (branchMatch && branchMatch[1]) {
+          branchSlug = branchMatch[1];
+        }
+      }
+      if (branchSlug && !branchName) {
+        const branches = getBranchesList();
+        const foundB = branches.find(b => b.slug === branchSlug);
+        if (foundB) {
+          branchName = foundB.name;
+        } else {
+          branchName = branchSlug === 'main' ? 'الفرع الرئيسي' : ('فرع ' + branchSlug);
+        }
+      }
+
       const baseBuffer = fs.readFileSync(found);
 
-      // If branch or company specified, inject custom branch configuration
-      if (branchSlug || company || branchName) {
+      // If custom URL, branch or company specified, inject custom configuration into APK
+      if (rawUrl || branchSlug || company || branchName) {
         const branchConfig = {
+          displayUrl: rawUrl || '',
           branchSlug: branchSlug || 'main',
           branchName: branchName || (branchSlug === 'main' ? 'الفرع الرئيسي' : branchSlug),
-          companyName: company || currentState.shopInfo?.name || 'شركة عطاء الغري',
+          companyName: company || currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة',
           licenseKey: licenseKey || '',
           generatedAt: new Date().toISOString()
         };
 
         const customizedBuf = injectBranchConfigToApk(baseBuffer, branchConfig);
 
-        const asciiSafe = (branchSlug || 'branch').replace(/[^a-zA-Z0-9_-]/g, '_') || 'custom';
-        const cleanName = (branchName || company || branchSlug || 'branch')
+        const asciiSafe = (branchSlug || 'custom').replace(/[^a-zA-Z0-9_-]/g, '_') || 'custom';
+        const cleanName = (branchName || company || branchSlug || 'custom')
           .replace(/[/\\?%*:|"<>]/g, '_')
           .replace(/\s+/g, '_');
         const utf8Filename = `ATAA-Rates-TV-${cleanName}.apk`;
@@ -1411,6 +1433,106 @@ async function startServer() {
       console.error("[Download Android TV APK Error]:", err);
       res.status(500).json({ success: false, error: `فشل تحميل تطبيق التلفزيون: ${err.message}` });
     }
+  });
+
+  // POST endpoint to build/verify custom TV APK with user-specified Display URL
+  app.post("/api/system/export-custom-tv-apk", (req, res) => {
+    try {
+      const candidates = [
+        path.join(APP_ROOT, 'public', 'ATAA-Rates-TV.apk'),
+        path.join(APP_ROOT, 'ATAA-Rates-TV.apk'),
+        path.join(process.cwd(), 'public', 'ATAA-Rates-TV.apk'),
+        path.join(process.cwd(), 'ATAA-Rates-TV.apk'),
+        path.join(APP_ROOT, 'dist', 'ATAA-Rates-TV.apk'),
+      ];
+      const found = candidates.find(p => fs.existsSync(p));
+      if (!found) {
+        return res.status(404).json({ 
+          success: false, 
+          error: "ملف قالب تطبيق التلفزيون الأساسي (ATAA-Rates-TV.apk) غير موجود على السيرفر." 
+        });
+      }
+
+      let { displayUrl, branchSlug, branchName, companyName } = req.body || {};
+      displayUrl = typeof displayUrl === 'string' ? displayUrl.trim() : '';
+      branchSlug = typeof branchSlug === 'string' ? branchSlug.trim() : '';
+      branchName = typeof branchName === 'string' ? branchName.trim() : '';
+      companyName = typeof companyName === 'string' ? companyName.trim() : '';
+
+      if (displayUrl && !displayUrl.startsWith('http://') && !displayUrl.startsWith('https://')) {
+        displayUrl = 'https://' + displayUrl;
+      }
+
+      if (displayUrl && !branchSlug) {
+        const branchMatch = displayUrl.match(/[?&]branch=([a-zA-Z0-9_-]+)/);
+        if (branchMatch && branchMatch[1]) {
+          branchSlug = branchMatch[1];
+        }
+      }
+
+      if (branchSlug && !branchName) {
+        const branches = getBranchesList();
+        const foundB = branches.find(b => b.slug === branchSlug);
+        if (foundB) {
+          branchName = foundB.name;
+        } else {
+          branchName = branchSlug === 'main' ? 'الفرع الرئيسي' : ('فرع ' + branchSlug);
+        }
+      }
+
+      const branchConfig = {
+        displayUrl: displayUrl || '',
+        branchSlug: branchSlug || 'main',
+        branchName: branchName || 'الفرع الرئيسي',
+        companyName: companyName || currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة',
+        generatedAt: new Date().toISOString()
+      };
+
+      const baseBuffer = fs.readFileSync(found);
+      const customizedBuf = injectBranchConfigToApk(baseBuffer, branchConfig);
+
+      const cleanName = (branchName || branchSlug || 'custom')
+        .replace(/[/\\?%*:|"<>]/g, '_')
+        .replace(/\s+/g, '_');
+      const filename = `ATAA-Rates-TV-${cleanName}.apk`;
+
+      const downloadUrl = `/api/system/download-android-tv-apk?url=${encodeURIComponent(displayUrl)}&branch=${encodeURIComponent(branchSlug)}&branchName=${encodeURIComponent(branchName)}&company=${encodeURIComponent(companyName)}`;
+
+      return res.json({
+        success: true,
+        message: "تم تجهيز وتخصيص تطبيق التلفزيون بالرابط المحدد بنجاح!",
+        filename,
+        size: customizedBuf.length,
+        sizeFormatted: (customizedBuf.length / (1024 * 1024)).toFixed(2) + ' MB',
+        downloadUrl,
+        config: branchConfig
+      });
+    } catch (err: any) {
+      console.error("[Export Custom TV APK Error]:", err);
+      res.status(500).json({ success: false, error: `فشل بناء ملف APK: ${err.message}` });
+    }
+  });
+
+  // Direct root download route for generic APK
+  app.get("/ATAA-Rates-TV.apk", (_req, res) => {
+    const candidates = [
+      path.join(APP_ROOT, 'public', 'ATAA-Rates-TV.apk'),
+      path.join(APP_ROOT, 'ATAA-Rates-TV.apk'),
+      path.join(process.cwd(), 'public', 'ATAA-Rates-TV.apk'),
+      path.join(process.cwd(), 'ATAA-Rates-TV.apk'),
+      path.join(APP_ROOT, 'dist', 'ATAA-Rates-TV.apk'),
+    ];
+    const found = candidates.find(p => fs.existsSync(p));
+    if (!found) {
+      return res.status(404).send("ATAA-Rates-TV.apk not found");
+    }
+    const stat = fs.statSync(found);
+    res.setHeader("Content-Type", "application/vnd.android.package-archive");
+    res.setHeader("Content-Disposition", 'attachment; filename="ATAA-Rates-TV.apk"');
+    res.setHeader("Content-Length", stat.size.toString());
+    res.setHeader("Cache-Control", "no-cache");
+    const stream = fs.createReadStream(found);
+    stream.pipe(res);
   });
 
   // =========================================================================
