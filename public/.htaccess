@@ -2,11 +2,17 @@
   RewriteEngine On
   RewriteBase /
 
-  # Direct SPA fallback (exclude /api)
+  # Return 404 for root `/` and `/index.html`
+  RewriteRule ^$ - [R=404,L]
+  RewriteRule ^index\.html$ - [R=404,L]
+
+  # Allow only /admin and /display routes to serve index.html
+  RewriteRule ^(admin|display)/?$ index.html [QSA,L]
+
+  # Return 404 for any non-existent files/routes (exclude /api)
   RewriteCond %{REQUEST_URI} !^/api
   RewriteCond %{REQUEST_FILENAME} !-f
-  RewriteCond %{REQUEST_FILENAME} !-d
-  RewriteRule ^(.*)$ index.html [QSA,L]
+  RewriteRule ^(.*)$ - [R=404,L]
 </IfModule>
 
 <IfModule mod_headers.c>

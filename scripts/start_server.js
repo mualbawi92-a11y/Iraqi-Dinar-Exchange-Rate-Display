@@ -78,9 +78,10 @@ console.log('  * تم حل خطأ 502: الاتصال الآن بين IIS ومح
 console.log('  * اترك هذه النافذة مفتوحة (يمكنك تصغيرها).');
 console.log('======================================================================\n');
 
-// 5. Start Server
+// 5. Start Server in supervised restart-aware mode
 process.env.PORT = String(port);
 process.env.NODE_ENV = 'production';
+process.env.ATAA_SUPERVISED = '1';
 
 let targetEntry = serverBundle;
 if (!fs.existsSync(targetEntry)) {
@@ -88,27 +89,29 @@ if (!fs.existsSync(targetEntry)) {
   if (fs.existsSync(desktopJs)) targetEntry = desktopJs;
 }
 
-if (fs.existsSync(targetEntry)) {
-  try {
-    await import(`file://${targetEntry}`);
-  } catch (err) {
-    const child = spawn(process.execPath, [targetEntry], {
-      cwd: ROOT_DIR,
-      stdio: 'inherit',
-      env: process.env
-    });
-    child.on('exit', (code) => {
-      console.log(`\n[تنبيه] توقف السيرفر (كود: ${code})`);
-    });
-  }
-} else {
-  const child = spawn('npx', ['tsx', 'server.ts'], {
-    cwd: ROOT_DIR,
-    stdio: 'inherit',
-    shell: true,
-    env: process.env
-  });
+const startManagedChild = () => {
+  const useBundle = fs.existsSync(targetEntry);
+  const child = useBundle
+    ? spawn(process.execPath, [targetEntry], {
+        cwd: ROOT_DIR,
+        stdio: 'inherit',
+        env: process.env,
+      })
+    : spawn('npx', ['tsx', 'server.ts'], {
+        cwd: ROOT_DIR,
+        stdio: 'inherit',
+        shell: true,
+        env: process.env,
+      });
+
   child.on('exit', (code) => {
+    if (code === 75) {
+      console.log('\n[تحديث السيرفر] جاري إعادة تشغيل محرك السيرفر تلقائياً لتفعيل التحديثات الجديدة...\n');
+      setTimeout(startManagedChild, 600);
+      return;
+    }
     console.log(`\n[تنبيه] توقف السيرفر (كود: ${code})`);
   });
-}
+};
+
+startManagedChild();

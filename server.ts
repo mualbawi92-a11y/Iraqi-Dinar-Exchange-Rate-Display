@@ -5,7 +5,9 @@ import http from "http";
 import https from "https";
 import crypto from "crypto";
 import os from "os";
+import net from "net";
 import dgram from "dgram";
+import { spawn } from "child_process";
 import { fileURLToPath } from "url";
 import AdmZip from "adm-zip";
 import { generateProductKey, validateProductKey, calculateTrialStatus } from "./src/utils/licenseEngine";
@@ -26,8 +28,8 @@ const _dirname = getDirname();
 
 // Initial standard data for fresh installation
 const defaultUsdData = {
-  buy100: 154000,
-  sell100: 155000,
+  buy100: 167000,
+  sell100: 168000,
   officialRate100: 132000,
   trend: 'stable',
   lastUpdated: new Date().toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }),
@@ -51,6 +53,7 @@ const defaultShopInfo = {
   fontSize: 'normal',
   fontSizePx: 16,
   fontWeight: 'bold',
+  theme: 'black',
 };
 
 const defaultCurrencies = [
@@ -388,6 +391,43 @@ function initServerDatabase() {
       console.log(`[Database] Initializing brand new server database file at: ${DATABASE_FILE}`);
     }
 
+    // If uploads/ads directory has uploaded ads and adsConfig has 0 ads, auto-populate from disk
+    try {
+      const adsDir = path.join(APP_ROOT, 'public', 'uploads', 'ads');
+      if (fs.existsSync(adsDir)) {
+        const files = fs.readdirSync(adsDir).filter(f => !f.startsWith('.'));
+        if (files.length > 0 && (!currentState.shopInfo?.adsConfig || !currentState.shopInfo.adsConfig.ads || currentState.shopInfo.adsConfig.ads.length === 0)) {
+          const defaultAds = files.map((filename, idx) => {
+            const ext = path.extname(filename).toLowerCase();
+            const isVideo = ext === '.mp4' || ext === '.webm' || ext === '.mov';
+            return {
+              id: 'ad_' + (Date.now() - (idx * 1000)),
+              title: isVideo ? 'إعلان فيديو شركة عطاء الغري' : 'إعلان صورة تجاري',
+              type: isVideo ? 'video' : 'image',
+              url: `/uploads/ads/${filename}`,
+              durationSeconds: isVideo ? 0 : 15,
+              fitMode: 'cover',
+              enabled: true,
+              createdAt: '2026/11/12',
+            };
+          });
+          currentState.shopInfo = {
+            ...currentState.shopInfo,
+            adsConfig: {
+              enabled: true,
+              intervalMinutes: 10,
+              intervalSeconds: 600,
+              playOrder: 'sequential',
+              ads: defaultAds,
+            }
+          };
+          console.log(`[Database] Auto-linked ${defaultAds.length} existing ad file(s) from disk into adsConfig!`);
+        }
+      }
+    } catch (adSeedErr) {
+      console.warn('[Database] Ad media auto-link warning:', adSeedErr);
+    }
+
     // Persist to central file
     saveStateToDisk();
   } catch (err) {
@@ -419,6 +459,92 @@ async function startServer() {
   // Dev server must run on port 3000 per AI Studio runtime environment requirements
   const PORT = isDev ? 3000 : parseInt(process.env.PORT || "3000", 10);
 
+  // Dynamic SSL loader & live HTTPS handler for dual-protocol port 8844
+  const loadSslServerOptions = (): https.ServerOptions | null => {
+    const searchDirs = [
+      path.join(APP_ROOT, 'certs'),
+      path.join(process.cwd(), 'certs'),
+      path.join(APP_ROOT, 'ssl'),
+      APP_ROOT,
+      process.cwd()
+    ];
+
+    const findFileInDirs = (names: string[]): string | null => {
+      for (const dir of searchDirs) {
+        for (const name of names) {
+          const p = path.join(dir, name);
+          if (fs.existsSync(p)) return p;
+        }
+      }
+      return null;
+    };
+
+    const findByExt = (exts: string[], excludeKeywords: string[] = []): string | null => {
+      for (const dir of searchDirs) {
+        if (fs.existsSync(dir)) {
+          try {
+            const files = fs.readdirSync(dir);
+            const match = files.find(f => {
+              const ext = path.extname(f).toLowerCase();
+              const lower = f.toLowerCase();
+              return exts.includes(ext) && !excludeKeywords.some(kw => lower.includes(kw));
+            });
+            if (match) return path.join(dir, match);
+          } catch (e) {}
+        }
+      }
+      return null;
+    };
+
+    const pfxPath = process.env.PFX_PATH || findFileInDirs(['ataarates_net.pfx', 'server.pfx', 'cert.pfx']) || findByExt(['.pfx', '.p12']);
+    const pfxPassword = process.env.PFX_PASSWORD || '';
+    const certPath = process.env.SSL_CERT_PATH || findFileInDirs(['ataarates_net.crt', 'server.crt', 'certificate.crt', 'cert.crt']) || findByExt(['.crt', '.pem', '.cer'], ['ca-bundle', 'chain', 'intermediate']);
+    const keyPath = process.env.SSL_KEY_PATH || findFileInDirs(['ataarates_net.key', 'server.key', 'private.key']) || findByExt(['.key']);
+    const caPath = process.env.SSL_CA_PATH || findFileInDirs(['ataarates_net.ca-bundle', 'ca-bundle.crt', 'ca.crt']) || findByExt(['.ca-bundle'], []);
+
+    if (pfxPath && fs.existsSync(pfxPath)) {
+      try {
+        const opts: https.ServerOptions = { pfx: fs.readFileSync(pfxPath), passphrase: pfxPassword };
+        console.log(`[SSL] Successfully loaded PFX certificate from: ${pfxPath}`);
+        return opts;
+      } catch (e: any) {
+        console.error(`[SSL Error] Failed to read PFX certificate:`, e?.message);
+      }
+    } else if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+      try {
+        const cert = fs.readFileSync(certPath);
+        const key = fs.readFileSync(keyPath);
+        const ca = caPath && fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined;
+        const opts: https.ServerOptions = { cert, key, ca };
+        console.log(`[SSL] Successfully loaded CRT (${certPath}) and Private Key (${keyPath})`);
+        return opts;
+      } catch (e: any) {
+        console.error(`[SSL Error] Failed to read CRT/KEY pair:`, e?.message);
+      }
+    }
+    return null;
+  };
+
+  let activeHttpsHandler: https.Server | null = null;
+  const refreshActiveHttpsHandler = (existingOpts?: https.ServerOptions | null): https.ServerOptions | null => {
+    const opts = existingOpts !== undefined ? existingOpts : loadSslServerOptions();
+    if (opts) {
+      try {
+        const newHttps = https.createServer(opts, app);
+        newHttps.on('clientError', (_err, sock) => {
+          try { if (!sock.destroyed) sock.destroy(); } catch {}
+        });
+        activeHttpsHandler = newHttps;
+      } catch (e: any) {
+        console.error('[SSL] Could not create HTTPS handler:', e?.message);
+        activeHttpsHandler = null;
+      }
+    } else {
+      activeHttpsHandler = null;
+    }
+    return opts;
+  };
+
   // Normalize repeated/multiple slashes in incoming request URL (e.g. //api/state -> /api/state)
   app.use((req, _res, next) => {
     if (req.url && req.url.includes('//')) {
@@ -430,7 +556,7 @@ async function startServer() {
   // Global CORS & JSON parser with high capacity for system updates (up to 200MB)
   app.use(express.json({ limit: '200mb' }));
   app.use(express.urlencoded({ extended: true, limit: '200mb' }));
-  app.use(express.raw({ type: ['application/octet-stream', 'application/zip', 'application/x-zip-compressed'], limit: '200mb' }));
+  app.use(express.raw({ type: ['application/octet-stream', 'application/zip', 'application/x-zip-compressed', 'video/*', 'image/*'], limit: '500mb' }));
 
   // Safe JSON & Payload size error handler to prevent HTML error responses
   app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -438,7 +564,7 @@ async function startServer() {
       if (err.type === 'entity.too.large' || err.status === 413) {
         return res.status(413).json({
           success: false,
-          error: 'حجم ملف التحديث كبير جداً وتجاوز الحد المسموح به (200 ميجابايت). يرجى تقليل حجم الملف أو ضغطه بشكل أفضل.'
+          error: 'حجم الملف المرسل في الطلب الواحد تجاوز الحد المسموح. سيتم استخدام الرفع المجزأ تلقائياً.'
         });
       }
       if (err instanceof SyntaxError && 'body' in err) {
@@ -458,7 +584,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, PUT, DELETE, PATCH");
-    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Pragma, X-Client-Version, X-Filename, X-Update-Type");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Pragma, X-Client-Version, X-Filename, X-Update-Type, X-Upload-Id, X-Chunk-Index, X-Total-Chunks");
     if (_req.method === "OPTIONS") {
       return res.sendStatus(200);
     }
@@ -712,6 +838,191 @@ async function startServer() {
   app.get("/api/events", handleSseStream);
   app.get("/api/stream", handleSseStream);
 
+  // =========================================================================
+  // Dedicated Ad Media Upload & Static Serving Endpoint (Videos & Images)
+  // Saves files permanently to disk in public/uploads/ads/ so they stream smoothly and NEVER disappear
+  // =========================================================================
+  const ensureUploadsDirs = () => {
+    const baseUploads = path.join(APP_ROOT, 'public', 'uploads');
+    const adsUploads = path.join(baseUploads, 'ads');
+    if (!fs.existsSync(baseUploads)) fs.mkdirSync(baseUploads, { recursive: true });
+    if (!fs.existsSync(adsUploads)) fs.mkdirSync(adsUploads, { recursive: true });
+    return adsUploads;
+  };
+
+  app.use(['/uploads', '/display/uploads', '/admin/uploads'], (req, res, next) => {
+    const uploadsDir = path.join(APP_ROOT, 'public', 'uploads');
+    express.static(uploadsDir, {
+      maxAge: '7d',
+      immutable: true,
+      etag: true,
+      acceptRanges: true,
+      setHeaders: (res, filePath) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+        const lower = filePath.toLowerCase();
+        if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) {
+          res.setHeader('Content-Type', 'video/mp4');
+        } else if (lower.endsWith('.webm')) {
+          res.setHeader('Content-Type', 'video/webm');
+        } else if (lower.endsWith('.mov')) {
+          res.setHeader('Content-Type', 'video/quicktime');
+        } else if (lower.endsWith('.mkv')) {
+          res.setHeader('Content-Type', 'video/x-matroska');
+        }
+      }
+    })(req, res, next);
+  });
+
+  // Chunked streaming upload for large 1080p HD / 4K video ads (supports raw binary OR JSON base64 chunks + query params)
+  app.post("/api/upload-ad-media-chunk", (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    try {
+      const adsDir = ensureUploadsDirs();
+      const bodyObj = (!Buffer.isBuffer(req.body) && req.body && typeof req.body === 'object') ? req.body : {};
+      const uploadIdRaw = String(req.query.uploadId || req.headers['x-upload-id'] || bodyObj.uploadId || '');
+      const uploadId = uploadIdRaw.replace(/[^a-zA-Z0-9_-]/g, '');
+      const chunkIndex = parseInt(String(req.query.chunkIndex ?? req.headers['x-chunk-index'] ?? bodyObj.chunkIndex ?? '0'), 10);
+      const totalChunks = parseInt(String(req.query.totalChunks ?? req.headers['x-total-chunks'] ?? bodyObj.totalChunks ?? '1'), 10);
+
+      if (!uploadId || isNaN(chunkIndex) || isNaN(totalChunks) || totalChunks < 1 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+        return res.status(400).json({ success: false, error: 'بيانات تقسيم الرفع غير صالحة' });
+      }
+
+      let chunkBuffer: Buffer | null = null;
+      if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+        chunkBuffer = req.body;
+      } else if (typeof bodyObj.data === 'string' && bodyObj.data.length > 0) {
+        const commaIdx = bodyObj.data.indexOf(',');
+        const cleanB64 = commaIdx >= 0 ? bodyObj.data.substring(commaIdx + 1) : bodyObj.data;
+        chunkBuffer = Buffer.from(cleanB64, 'base64');
+      }
+
+      if (!chunkBuffer || chunkBuffer.length === 0) {
+        return res.status(400).json({ success: false, error: 'الجزء المرسل فارغ' });
+      }
+
+      let originalName = String(req.query.filename || req.headers['x-filename'] || bodyObj.filename || 'ad_video.mp4');
+      try { originalName = decodeURIComponent(originalName); } catch {}
+      originalName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const ext = path.extname(originalName) || '.mp4';
+
+      const tempFilePath = path.join(adsDir, `.tmp_${uploadId}`);
+      if (chunkIndex === 0) {
+        fs.writeFileSync(tempFilePath, chunkBuffer);
+      } else {
+        fs.appendFileSync(tempFilePath, chunkBuffer);
+      }
+
+      if (chunkIndex === totalChunks - 1) {
+        const uniqueName = `ad_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
+        const finalPath = path.join(adsDir, uniqueName);
+        fs.renameSync(tempFilePath, finalPath);
+        const finalStat = fs.statSync(finalPath);
+        const publicUrl = `/uploads/ads/${uniqueName}`;
+        console.log(`[Ad Chunk Upload] Completed 1080p HD media: ${publicUrl} (${finalStat.size} bytes)`);
+        return res.json({
+          success: true,
+          completed: true,
+          url: publicUrl,
+          filename: uniqueName,
+          size: finalStat.size,
+        });
+      }
+
+      const stat = fs.statSync(tempFilePath);
+      return res.json({
+        success: true,
+        completed: false,
+        chunkIndex,
+        receivedBytes: stat.size,
+      });
+    } catch (err: any) {
+      console.error('[Ad Chunk Upload] Error:', err);
+      return res.status(500).json({ success: false, error: err?.message || 'فشل رفع جزء من الفيديو' });
+    }
+  });
+
+  app.post("/api/upload-ad-media", (req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    try {
+      const adsDir = ensureUploadsDirs();
+      const rawHeaderName = (req.query.filename as string | undefined) || (req.headers['x-filename'] as string | undefined);
+      const body = req.body || {};
+
+      let originalName = rawHeaderName || body.filename || 'ad_media';
+      try {
+        originalName = decodeURIComponent(originalName);
+      } catch {}
+      originalName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, '_');
+      
+      const ext = path.extname(originalName) || (body.type === 'video' ? '.mp4' : '.jpg');
+      const uniqueName = `ad_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
+      const targetFilePath = path.join(adsDir, uniqueName);
+
+      // 1. Raw binary buffer upload (from fetch with direct file body or application/octet-stream)
+      if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+        fs.writeFileSync(targetFilePath, req.body);
+        const publicUrl = `/uploads/ads/${uniqueName}`;
+        console.log(`[Ad Media Upload] Saved raw binary file: ${publicUrl} (${req.body.length} bytes)`);
+        return res.json({ success: true, url: publicUrl, filename: uniqueName, size: req.body.length });
+      }
+
+      // 2. Base64 payload upload
+      const base64Data = body.data as string | undefined;
+      if (base64Data && typeof base64Data === 'string') {
+        const commaIdx = base64Data.indexOf(',');
+        const cleanBase64 = commaIdx >= 0 ? base64Data.substring(commaIdx + 1) : base64Data;
+        const fileBuffer = Buffer.from(cleanBase64, 'base64');
+        fs.writeFileSync(targetFilePath, fileBuffer);
+        const publicUrl = `/uploads/ads/${uniqueName}`;
+        console.log(`[Ad Media Upload] Saved base64 file: ${publicUrl} (${fileBuffer.length} bytes)`);
+        return res.json({ success: true, url: publicUrl, filename: uniqueName, size: fileBuffer.length });
+      }
+
+      return res.status(400).json({ success: false, error: 'No media data provided or empty file' });
+    } catch (err: any) {
+      console.error('[Ad Media Upload] Error saving file:', err);
+      return res.status(500).json({ success: false, error: err.message || 'Failed to save media' });
+    }
+  });
+
+  // Get list of existing uploaded ad media files on server
+  app.get("/api/ad-media-files", (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const adsDir = ensureUploadsDirs();
+      const files = fs.readdirSync(adsDir).filter(f => !f.startsWith('.tmp_'));
+      const list = files.map(filename => {
+        try {
+          const filePath = path.join(adsDir, filename);
+          const stat = fs.statSync(filePath);
+          const ext = path.extname(filename).toLowerCase();
+          const isVideo = ext === '.mp4' || ext === '.webm' || ext === '.mov' || ext === '.m4v' || ext === '.mkv';
+          return {
+            filename,
+            url: `/uploads/ads/${filename}`,
+            size: stat.size,
+            mtime: stat.mtimeMs,
+            type: isVideo ? 'video' : 'image',
+          };
+        } catch {
+          return null;
+        }
+      }).filter(Boolean).sort((a: any, b: any) => b.mtime - a.mtime);
+      return res.json({ success: true, files: list });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, error: e.message || 'Failed to list ad files' });
+    }
+  });
+
   // Branch Management Endpoints
   app.get("/api/branches", (_req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -931,6 +1242,32 @@ async function startServer() {
     }
     if (currencies !== undefined && Array.isArray(currencies)) {
       targetState.currencies = currencies;
+    }
+
+    // Automatically synchronize foreign currency IQD rates with the USD rate ($1 = usdRate / 100)
+    const bRate = (targetState.usdData?.buy100 || 0) / 100;
+    const sRate = (targetState.usdData?.sell100 || 0) / 100;
+    if (Array.isArray(targetState.currencies) && bRate > 0 && sRate > 0) {
+      targetState.currencies = targetState.currencies.map(c => {
+        if (c.priceCalculationMode !== 'manual_iqd') {
+          const rawBUsd = bRate > 0 ? (c.buyPrice / bRate) : 0;
+          const rawSUsd = sRate > 0 ? (c.sellPrice / sRate) : 0;
+          const bUsd = (c.buyPriceUsd !== undefined && c.buyPriceUsd > 0)
+            ? c.buyPriceUsd
+            : (c.buyPrice && bRate > 0 ? (rawBUsd >= 1 ? Number(rawBUsd.toFixed(4)) : Number(rawBUsd.toFixed(12))) : 0);
+          const sUsd = (c.sellPriceUsd !== undefined && c.sellPriceUsd > 0)
+            ? c.sellPriceUsd
+            : (c.sellPrice && sRate > 0 ? (rawSUsd >= 1 ? Number(rawSUsd.toFixed(4)) : Number(rawSUsd.toFixed(12))) : 0);
+          return {
+            ...c,
+            buyPriceUsd: bUsd,
+            sellPriceUsd: sUsd,
+            buyPrice: bUsd > 0 ? (bUsd >= 1 ? Math.round(bUsd * bRate) : Number((bUsd * bRate).toFixed(12))) : c.buyPrice,
+            sellPrice: sUsd > 0 ? (sUsd >= 1 ? Math.round(sUsd * sRate) : Number((sUsd * sRate).toFixed(12))) : c.sellPrice,
+          };
+        }
+        return c;
+      });
     }
     if (shopInfo && typeof shopInfo === 'object') {
       targetState.shopInfo = { ...targetState.shopInfo, ...shopInfo };
@@ -1172,20 +1509,28 @@ async function startServer() {
       try {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         for (const entry of entries) {
-          // Skip heavy, temporary, or unwanted items
+          const lower = entry.name.toLowerCase();
+          // Allow ATAA-Rates-TV.apk in update bundle so customer servers and TV screens receive the updated APK
+          const isAtaaApk = lower === "ataa-rates-tv.apk";
           if (
-            entry.name === "downloads" ||
-            entry.name === "node_modules" ||
-            entry.name === ".git" ||
-            entry.name === "data" ||
-            entry.name === ".vite" ||
-            entry.name.endsWith(".map") ||
-            entry.name.endsWith(".tsbuildinfo") ||
-            entry.name.endsWith(".wav") ||
-            entry.name.endsWith(".zip") ||
-            entry.name.endsWith(".exe") ||
-            entry.name.endsWith(".tar") ||
-            entry.name.endsWith(".tar.gz")
+            lower === "downloads" ||
+            lower === "uploads" ||
+            lower === "node_modules" ||
+            lower === ".git" ||
+            lower === "data" ||
+            lower === ".vite" ||
+            lower === "android_tv_app" ||
+            lower === "packages" ||
+            lower === "aistudio" ||
+            (!isAtaaApk && lower.endsWith(".apk")) ||
+            lower.endsWith(".idsig") ||
+            lower.endsWith(".map") ||
+            lower.endsWith(".tsbuildinfo") ||
+            lower.endsWith(".wav") ||
+            lower.endsWith(".zip") ||
+            lower.endsWith(".exe") ||
+            lower.endsWith(".tar") ||
+            lower.endsWith(".tar.gz")
           ) {
             continue;
           }
@@ -1224,6 +1569,7 @@ async function startServer() {
       "vite.config.ts",
       "web.config",
       ".env.example",
+      "ATAA-Rates-TV.apk",
     ];
 
     try {
@@ -1241,6 +1587,27 @@ async function startServer() {
         try {
           zip.addLocalFile(fullPath, "");
         } catch (err) {}
+      }
+    }
+
+    // Explicitly embed fresh ATAA-Rates-TV.apk into public/, dist/, and root of the update package
+    const apkCandidates = [
+      path.join(APP_ROOT, "public", "ATAA-Rates-TV.apk"),
+      path.join(APP_ROOT, "dist", "ATAA-Rates-TV.apk"),
+      path.join(APP_ROOT, "ATAA-Rates-TV.apk"),
+      path.join(process.cwd(), "public", "ATAA-Rates-TV.apk"),
+      path.join(process.cwd(), "ATAA-Rates-TV.apk")
+    ];
+    const foundApk = apkCandidates.find(p => fs.existsSync(p));
+    if (foundApk) {
+      try {
+        const apkBuffer = fs.readFileSync(foundApk);
+        zip.addFile("public/ATAA-Rates-TV.apk", apkBuffer);
+        zip.addFile("dist/ATAA-Rates-TV.apk", apkBuffer);
+        zip.addFile("ATAA-Rates-TV.apk", apkBuffer);
+        console.log(`[Bundle] Successfully embedded ATAA-Rates-TV.apk (${apkBuffer.length} bytes) into update package.`);
+      } catch (apkErr) {
+        console.warn("[Bundle] Warning embedding ATAA-Rates-TV.apk:", apkErr);
       }
     }
 
@@ -1270,14 +1637,45 @@ async function startServer() {
     "/api/system/download-update-package"
   ], (_req, res) => {
     try {
-      const buffer = generateProjectUpdateBundle();
       const versionNum = currentState.version || 100;
       const filename = `ATAA-Rates-Update-v${versionNum}.zip`;
-      res.setHeader("Content-Type", "application/zip");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.setHeader("Content-Length", buffer.length.toString());
-      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-      res.send(buffer);
+
+      let buffer: Buffer | null = null;
+      try {
+        buffer = generateProjectUpdateBundle();
+      } catch (genErr: any) {
+        console.warn("[Export Update Package] Dynamic generation error:", genErr?.message || genErr);
+      }
+
+      if (buffer && buffer.length > 0 && buffer.length < 150 * 1024 * 1024) {
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Content-Length", buffer.length.toString());
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        return res.send(buffer);
+      }
+
+      // Static fallback if buffer exceeds 30MB or failed
+      const candidateZips = [
+        path.join(APP_ROOT, "public", "downloads", "exchange_rates_update.zip"),
+        path.join(APP_ROOT, "dist", "downloads", "exchange_rates_update.zip"),
+        path.join(process.cwd(), "public", "downloads", "exchange_rates_update.zip"),
+      ];
+      const staticZip = candidateZips.find(p => fs.existsSync(p));
+      if (staticZip) {
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        return res.sendFile(staticZip);
+      }
+
+      if (buffer && buffer.length > 0) {
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        return res.send(buffer);
+      }
+
+      throw new Error("تعذر إنشاء أو العثور على حزمة التحديث");
     } catch (err: any) {
       console.error("[Export Update Package Error]:", err);
       res.status(500).json({ success: false, error: `فشل تجهيز حزمة التحديث: ${err.message}` });
@@ -1287,61 +1685,92 @@ async function startServer() {
   // Helper to inject branch/company config into APK Signing Block without breaking v2 signature
   function injectBranchConfigToApk(baseApkBuf: Buffer, configObj: any): Buffer {
     try {
-      const magic = Buffer.from('APK Sig Block 42');
-      const magicIdx = baseApkBuf.indexOf(magic);
-      if (magicIdx === -1) {
-        return baseApkBuf;
-      }
-
-      const oldBlockSize = baseApkBuf.readBigUInt64LE(magicIdx - 8);
-      const blockStart = magicIdx - Number(oldBlockSize) + 8;
-      if (blockStart < 0 || blockStart >= magicIdx) {
-        return baseApkBuf;
-      }
-
       const payload = Buffer.from(JSON.stringify(configObj), 'utf8');
       const pairId = 0x71777777; // Walle channel block id
       const pairLength = 4 + payload.length; // 4 bytes ID + payload
       
-      const pairHeader = Buffer.alloc(8 + 4);
-      pairHeader.writeBigUInt64LE(BigInt(pairLength), 0);
-      pairHeader.writeUInt32LE(pairId, 8);
-      const pairBuf = Buffer.concat([pairHeader, payload]);
+      const pairBuf = Buffer.alloc(8 + 4 + payload.length);
+      pairBuf.writeBigUInt64LE(BigInt(pairLength), 0);
+      pairBuf.writeUInt32LE(pairId, 8);
+      payload.copy(pairBuf, 12);
 
-      const newBlockSize = oldBlockSize + BigInt(pairBuf.length);
-
-      // Read EOCD
+      const magic = Buffer.from('APK Sig Block 42');
       const eocdMagic = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+      const magicIdx = baseApkBuf.indexOf(magic);
+
+      if (magicIdx !== -1) {
+        const oldBlockSize = baseApkBuf.readBigUInt64LE(magicIdx - 8);
+        const blockStart = magicIdx - Number(oldBlockSize) + 8;
+        if (blockStart >= 0 && blockStart < magicIdx) {
+          const newBlockSize = oldBlockSize + BigInt(pairBuf.length);
+
+          const eocdIdx = baseApkBuf.lastIndexOf(eocdMagic);
+          if (eocdIdx !== -1) {
+            const oldCdOffset = baseApkBuf.readUInt32LE(eocdIdx + 16);
+            const newCdOffset = oldCdOffset + pairBuf.length;
+
+            const part1 = baseApkBuf.subarray(0, blockStart);
+            const firstBlockSizeBuf = Buffer.alloc(8);
+            firstBlockSizeBuf.writeBigUInt64LE(newBlockSize, 0);
+
+            const existingPairs = baseApkBuf.subarray(blockStart + 8, magicIdx - 8);
+
+            const secondBlockSizeBuf = Buffer.alloc(8);
+            secondBlockSizeBuf.writeBigUInt64LE(newBlockSize, 0);
+
+            const magicBuf = baseApkBuf.subarray(magicIdx, magicIdx + 16);
+            const cdBuf = baseApkBuf.subarray(magicIdx + 16, eocdIdx);
+
+            const eocdBuf = Buffer.from(baseApkBuf.subarray(eocdIdx));
+            eocdBuf.writeUInt32LE(newCdOffset, 16);
+
+            return Buffer.concat([
+              part1,
+              firstBlockSizeBuf,
+              existingPairs,
+              pairBuf,
+              secondBlockSizeBuf,
+              magicBuf,
+              cdBuf,
+              eocdBuf
+            ]);
+          }
+        }
+      }
+
+      // If no APK Signing Block yet, synthesize one directly before the Central Directory
       const eocdIdx = baseApkBuf.lastIndexOf(eocdMagic);
-      if (eocdIdx === -1) return baseApkBuf;
-      const oldCdOffset = baseApkBuf.readUInt32LE(eocdIdx + 16);
-      const newCdOffset = oldCdOffset + pairBuf.length;
+      if (eocdIdx !== -1) {
+        const cdOffset = baseApkBuf.readUInt32LE(eocdIdx + 16);
+        if (cdOffset > 0 && cdOffset <= eocdIdx) {
+          const blockSize = BigInt(pairBuf.length + 8 + 16);
+          const blockSizeBuf = Buffer.alloc(8);
+          blockSizeBuf.writeBigUInt64LE(blockSize, 0);
 
-      const part1 = baseApkBuf.subarray(0, blockStart);
-      const firstBlockSizeBuf = Buffer.alloc(8);
-      firstBlockSizeBuf.writeBigUInt64LE(newBlockSize, 0);
+          const fullBlock = Buffer.concat([
+            blockSizeBuf,
+            pairBuf,
+            blockSizeBuf,
+            magic
+          ]);
 
-      const existingPairs = baseApkBuf.subarray(blockStart + 8, magicIdx - 8);
+          const newCdOffset = cdOffset + fullBlock.length;
+          const beforeCd = baseApkBuf.subarray(0, cdOffset);
+          const cdAndEocd = Buffer.from(baseApkBuf.subarray(cdOffset));
 
-      const secondBlockSizeBuf = Buffer.alloc(8);
-      secondBlockSizeBuf.writeBigUInt64LE(newBlockSize, 0);
+          // Offset of EOCD within cdAndEocd is (eocdIdx - cdOffset)
+          const eocdOffsetInSlice = eocdIdx - cdOffset;
+          cdAndEocd.writeUInt32LE(newCdOffset, eocdOffsetInSlice + 16);
 
-      const magicBuf = baseApkBuf.subarray(magicIdx, magicIdx + 16);
-      const cdBuf = baseApkBuf.subarray(magicIdx + 16, eocdIdx);
+          return Buffer.concat([
+            beforeCd,
+            fullBlock,
+            cdAndEocd
+          ]);
+        }
+      }
 
-      const eocdBuf = Buffer.from(baseApkBuf.subarray(eocdIdx));
-      eocdBuf.writeUInt32LE(newCdOffset, 16);
-
-      return Buffer.concat([
-        part1,
-        firstBlockSizeBuf,
-        existingPairs,
-        pairBuf,
-        secondBlockSizeBuf,
-        magicBuf,
-        cdBuf,
-        eocdBuf
-      ]);
+      return baseApkBuf;
     } catch (err: any) {
       console.warn('[APK Customization Warning]:', err?.message);
       return baseApkBuf;
@@ -1374,9 +1803,9 @@ async function startServer() {
       const company = typeof req.query.company === 'string' ? req.query.company.trim() : '';
       const licenseKey = typeof req.query.licenseKey === 'string' ? req.query.licenseKey.trim() : '';
 
-      // If user provided a displayUrl, ensure proper http/https scheme and extract branch if present
+      // If user provided a displayUrl, ensure proper http scheme and extract branch if present
       if (rawUrl && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
-        rawUrl = 'https://' + rawUrl;
+        rawUrl = 'http://' + rawUrl;
       }
       if (rawUrl && !branchSlug) {
         const branchMatch = rawUrl.match(/[?&]branch=([a-zA-Z0-9_-]+)/);
@@ -1460,7 +1889,7 @@ async function startServer() {
       companyName = typeof companyName === 'string' ? companyName.trim() : '';
 
       if (displayUrl && !displayUrl.startsWith('http://') && !displayUrl.startsWith('https://')) {
-        displayUrl = 'https://' + displayUrl;
+        displayUrl = 'http://' + displayUrl;
       }
 
       if (displayUrl && !branchSlug) {
@@ -1654,49 +2083,101 @@ async function startServer() {
 
       const candidatePaths = [
         path.join(APP_ROOT, "packages", "ATAA-Rates-Client-Setup.exe"),
-        path.join(APP_ROOT, "dist", "downloads", "ATAA-Rates-Client-Setup.exe"),
         path.join(APP_ROOT, "public", "downloads", "ATAA-Rates-Client-Setup.exe"),
+        path.join(APP_ROOT, "dist", "downloads", "ATAA-Rates-Client-Setup.exe"),
         path.join(APP_ROOT, "downloads", "ATAA-Rates-Client-Setup.exe"),
         path.join(APP_ROOT, "ATAA-Rates-Client-Setup.exe"),
         path.join(process.cwd(), "packages", "ATAA-Rates-Client-Setup.exe"),
         path.join(process.cwd(), "public", "downloads", "ATAA-Rates-Client-Setup.exe"),
         path.join(process.cwd(), "dist", "downloads", "ATAA-Rates-Client-Setup.exe"),
+        path.join(process.cwd(), "downloads", "ATAA-Rates-Client-Setup.exe"),
         path.join(process.cwd(), "ATAA-Rates-Client-Setup.exe"),
+        path.join(_dirname, "..", "packages", "ATAA-Rates-Client-Setup.exe"),
+        path.join(_dirname, "..", "public", "downloads", "ATAA-Rates-Client-Setup.exe"),
+        path.join(_dirname, "packages", "ATAA-Rates-Client-Setup.exe"),
+        path.join(_dirname, "ATAA-Rates-Client-Setup.exe"),
       ];
+
+      // Also check standard Windows install locations
+      if (process.platform === "win32") {
+        const localAppData = process.env.LOCALAPPDATA || "";
+        const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+        if (localAppData) {
+          candidatePaths.push(
+            path.join(localAppData, "Programs", "ATAA Rates", "packages", "ATAA-Rates-Client-Setup.exe"),
+            path.join(localAppData, "Programs", "ATAA Rates", "public", "downloads", "ATAA-Rates-Client-Setup.exe"),
+            path.join(localAppData, "Programs", "ATAA Rates", "ATAA-Rates-Client-Setup.exe"),
+            path.join(localAppData, "Programs", "Exchange Rates", "packages", "ATAA-Rates-Client-Setup.exe")
+          );
+        }
+        if (progFiles) {
+          candidatePaths.push(
+            path.join(progFiles, "ATAA Rates", "packages", "ATAA-Rates-Client-Setup.exe"),
+            path.join(progFiles, "ATAA Rates", "ATAA-Rates-Client-Setup.exe")
+          );
+        }
+      }
 
       const clientExePath = candidatePaths.find(p => fs.existsSync(p));
       if (clientExePath) {
         res.setHeader("Content-Type", "application/octet-stream");
         res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(filename)}"`);
         return res.download(clientExePath, filename);
       }
 
-      // If not found locally on desktop, fetch from Cloud Platform
-      const cloudUrl = process.env.CLOUD_ADMIN_URL || "https://ais-dev-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app";
-      const cloudDownloadUrl = `${cloudUrl}/api/system/licenses/download-client-setup/${id}`;
-      console.log(`[Client Export] Local setup binary not found. Fetching from cloud platform: ${cloudDownloadUrl}`);
+      // If not found locally on desktop, fetch from Cloud Platform or Domain
+      const remoteUrls = [
+        "https://ataarates.net/downloads/ATAA-Rates-Client-Setup.exe",
+        "http://ataarates.net:8844/downloads/ATAA-Rates-Client-Setup.exe",
+        "https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app/downloads/ATAA-Rates-Client-Setup.exe",
+        "https://ais-dev-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app/downloads/ATAA-Rates-Client-Setup.exe",
+      ];
 
-      try {
-        const cloudRes = await fetch(cloudDownloadUrl);
-        if (cloudRes.ok && cloudRes.body) {
-          res.setHeader("Content-Type", "application/octet-stream");
-          res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(filename)}"`);
-          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      for (const cloudDownloadUrl of remoteUrls) {
+        try {
+          console.log(`[Client Export] Local setup binary not found. Trying cloud mirror: ${cloudDownloadUrl}`);
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => {
+            try { controller.abort(new Error('timeout')); } catch { controller.abort(); }
+          }, 6000);
+          let cloudRes: Response;
+          try {
+            cloudRes = await fetch(cloudDownloadUrl, { signal: controller.signal });
+          } finally {
+            clearTimeout(timeoutId);
+          }
 
-          const { Readable } = await import("stream");
-          // @ts-ignore
-          const nodeStream = Readable.fromWeb(cloudRes.body);
-          return nodeStream.pipe(res);
+          if (cloudRes.ok && cloudRes.body) {
+            const arrayBuf = await cloudRes.arrayBuffer();
+            const buffer = Buffer.from(arrayBuf);
+            if (buffer.length > 100000) {
+              // Cache locally into packages folder for future instant offline exports!
+              try {
+                const packagesDir = path.join(APP_ROOT, "packages");
+                if (!fs.existsSync(packagesDir)) fs.mkdirSync(packagesDir, { recursive: true });
+                fs.writeFileSync(path.join(packagesDir, "ATAA-Rates-Client-Setup.exe"), buffer);
+                console.log(`[Client Export] Cached client setup binary into: ${packagesDir}`);
+              } catch (cacheErr) {
+                console.warn("[Client Export] Failed to cache binary locally:", cacheErr);
+              }
+
+              res.setHeader("Content-Type", "application/octet-stream");
+              res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(filename)}"`);
+              res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+              return res.send(buffer);
+            }
+          }
+        } catch (cloudErr) {
+          console.warn(`[Client Export] Mirror ${cloudDownloadUrl} failed:`, cloudErr);
         }
-      } catch (cloudErr) {
-        console.warn("[Client Export] Cloud fetch failed, checking update bundle fallback:", cloudErr);
       }
 
-      // Fallback: generate zip bundle safely
+      // Fallback: generate portable client zip bundle safely
       const buffer = generateProjectUpdateBundle();
       res.setHeader("Content-Type", "application/zip");
       res.setHeader("Content-Disposition", `attachment; filename="ATAA-Rates-Client-${safeName}.zip"`);
-      res.send(buffer);
+      return res.send(buffer);
     } catch (e: any) {
       console.error("[Download Client Setup Error]:", e);
       res.status(500).json({ success: false, error: `فشل تنزيل مثبت العميل: ${e.message}` });
@@ -1870,10 +2351,11 @@ ${lic.licenseKey}
   });
 
   // Cloud Status and Remote Version Check Endpoint
-  app.get(["/api/system/cloud-check", "/api/system/cloud-check/", "/api/cloud-check", "/api/cloud-check/"], async (req, res) => {
+  const handleCloudCheck = async (req: express.Request, res: express.Response) => {
     try {
       const defaultCloudUrl = "https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app";
-      const cloudUrl = (req.query.cloudUrl ? (req.query.cloudUrl as string) : defaultCloudUrl).replace(/\/+$/, "");
+      const rawCloudUrl = (req.query?.cloudUrl as string) || (req.body?.cloudUrl as string) || defaultCloudUrl;
+      const cloudUrl = rawCloudUrl.replace(/\/+$/, "");
 
       // If checking self / cloud run internally
       const isInternal = 
@@ -1927,10 +2409,86 @@ ${lic.licenseKey}
         error: `فشل فحص السحابة: ${err.message}`,
       });
     }
+  };
+
+  app.get(["/api/system/cloud-check", "/api/system/cloud-check/", "/api/cloud-check", "/api/cloud-check/"], handleCloudCheck);
+  app.all(["/api/system/check-cloud-updates", "/api/system/check-cloud-updates/"], handleCloudCheck);
+
+  const scheduleSupervisedRestartIfNeeded = (extractedFiles: string[], forceRestart: boolean = false) => {
+    if (isDev || process.env.K_SERVICE) {
+      return false;
+    }
+    const backendUpdated = forceRestart || extractedFiles.some((f) => {
+      const lower = String(f || '').toLowerCase();
+      return (
+        lower.includes('server.cjs') ||
+        lower.endsWith('server.ts') ||
+        lower.endsWith('desktop_server.ts') ||
+        lower.includes('start_server.js')
+      );
+    });
+    if (!backendUpdated) return false;
+
+    if (process.env.ATAA_SUPERVISED === '1') {
+      console.log('[Auto Restart] Backend updated under supervisor. Restarting process in 1000ms...');
+      setTimeout(() => {
+        process.exit(75);
+      }, 1000);
+      return true;
+    }
+
+    // Unsupervised standalone restart: spawn detached delayed launcher, then exit cleanly so ports 3000/8844 are freed
+    const startServerScript = path.join(APP_ROOT, 'scripts', 'start_server.js');
+    const distBundle = path.join(APP_ROOT, 'dist', 'server.cjs');
+    const nextEntry = fs.existsSync(startServerScript) ? startServerScript : distBundle;
+    if (!fs.existsSync(nextEntry)) return false;
+
+    console.log(`[Auto Restart] Spawning detached self-restart launcher for ${nextEntry}...`);
+    setTimeout(() => {
+      try {
+        const launcherJs = `setTimeout(function(){try{require('child_process').spawn(process.execPath,[${JSON.stringify(nextEntry)}],{cwd:${JSON.stringify(APP_ROOT)},detached:true,stdio:'ignore',windowsHide:true}).unref();}catch(e){}},1400);`;
+        const helper = spawn(process.execPath, ['-e', launcherJs], {
+          cwd: APP_ROOT,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        helper.unref();
+      } catch (e) {
+        console.error('[Auto Restart] Failed spawning detached launcher:', e);
+      }
+      setTimeout(() => process.exit(0), 250);
+    }, 800);
+    return true;
+  };
+
+  app.post(["/api/system/restart", "/api/system/restart/"], (_req, res) => {
+    if (isDev || process.env.K_SERVICE) {
+      return res.json({
+        success: true,
+        restarting: false,
+        message: 'خادم المعاينة السحابي يعمل بأحدث نسخة تلقائياً.',
+      });
+    }
+    const restarting = scheduleSupervisedRestartIfNeeded([], true);
+    return res.json({
+      success: true,
+      restarting,
+      message: restarting
+        ? 'جاري إعادة تشغيل محرك السيرفر تلقائياً لتطبيق التحديثات...'
+        : 'تعذر جدولة إعادة التشغيل التلقائية.',
+    });
   });
 
   // Cloud One-Click Direct OTA Sync Endpoint
-  app.post(["/api/system/cloud-sync", "/api/system/cloud-sync/", "/api/cloud-sync", "/api/cloud-sync/"], async (req, res) => {
+  app.post([
+    "/api/system/cloud-sync",
+    "/api/system/cloud-sync/",
+    "/api/system/cloud-update",
+    "/api/system/cloud-update/",
+    "/api/cloud-sync",
+    "/api/cloud-sync/",
+  ], async (req, res) => {
     try {
       const defaultCloudUrl = "https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app";
       const cloudUrl = (req.body && req.body.cloudUrl ? req.body.cloudUrl : defaultCloudUrl).replace(/\/+$/, "");
@@ -2059,12 +2617,14 @@ ${lic.licenseKey}
       broadcastSseUpdate();
 
       console.log(`[Cloud OTA] Successfully updated from cloud: ${extractedFiles.length} files updated`);
+      const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
       return res.json({
         success: true,
         message: `تم تحديث البرنامج بنجاح من منصة السحابة مباشرة! (${extractedFiles.length} ملف محدث)`,
         version: newVersion,
         filesCount: extractedFiles.length,
+        restarting: willAutoRestart,
       });
     } catch (err: any) {
       console.error("[Cloud Sync Error]:", err);
@@ -2298,12 +2858,14 @@ ${lic.licenseKey}
       broadcastSseUpdate();
 
       console.log(`[GitHub OTA] Successfully updated from GitHub: ${extractedFiles.length} files updated`);
+      const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
       return res.json({
         success: true,
         message: `تم تحديث البرنامج بنجاح من مستودع GitHub! (${extractedFiles.length} ملف محدث)`,
         version: newVersion,
         filesCount: extractedFiles.length,
+        restarting: willAutoRestart,
       });
     } catch (err: any) {
       console.error("[GitHub Sync Error]:", err);
@@ -2371,63 +2933,68 @@ ${lic.licenseKey}
       }
     }
 
-    res.json({
-      success: true,
-      currentPort: PORT,
-      customDomain: currentState.shopInfo?.customDomain || "ataarates.net",
-      serverPort: currentState.shopInfo?.serverPort || (PORT === 3000 ? 443 : PORT),
-      enableHttps: currentState.shopInfo?.enableHttps !== false,
-      localIps: localIps,
-      activeConnections: sseClients.size
-    });
-  });
-
-  app.post("/api/system/network-config", (req, res) => {
-    try {
-      const { customDomain, serverPort, enableHttps } = req.body || {};
-      if (!currentState.shopInfo) {
-        currentState.shopInfo = { ...defaultShopInfo };
-      }
-
-      if (customDomain !== undefined) {
-        currentState.shopInfo.customDomain = String(customDomain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      }
-      if (serverPort !== undefined) {
-        const p = parseInt(String(serverPort), 10);
-        if (!isNaN(p) && p > 0 && p <= 65535) {
-          currentState.shopInfo.serverPort = p;
-        }
-      }
-      if (enableHttps !== undefined) {
-        currentState.shopInfo.enableHttps = Boolean(enableHttps);
-      }
-
-      currentState.version = (currentState.version || 100) + 1;
-      currentState.lastUpdated = new Date().toISOString();
-      currentState.lastUpdatedTimestamp = Date.now();
-
-      const updateLog = {
-        id: Date.now().toString(),
-        timestamp: new Date().toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }),
-        title: 'تحديث إعدادات الشبكة والدومين 🌐',
-        detail: `تم تحديث عنوان الدومين إلى (${currentState.shopInfo.customDomain}) والمنفذ (${currentState.shopInfo.serverPort || PORT}) مع تفعيل HTTPS (${currentState.shopInfo.enableHttps ? 'نعم' : 'لا'}).`
-      };
-      currentState.historyLogs = [updateLog, ...(currentState.historyLogs || [])].slice(0, 50);
-
-      saveStateToDisk();
-      broadcastSseUpdate();
-
-      return res.json({
+      const configuredPort = currentState.shopInfo?.serverPort;
+      res.json({
         success: true,
-        message: 'تم حفظ إعدادات الشبكة والدومين بنجاح!',
-        customDomain: currentState.shopInfo.customDomain,
-        serverPort: currentState.shopInfo.serverPort,
-        enableHttps: currentState.shopInfo.enableHttps
+        currentPort: PORT,
+        customDomain: currentState.shopInfo?.customDomain || "ataarates.net",
+        serverPort: (configuredPort && configuredPort !== 443) ? configuredPort : (PORT === 3000 ? 80 : PORT),
+        enableHttps: false,
+        localIps: localIps,
+        activeConnections: sseClients.size
       });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message || 'فشل حفظ إعدادات الشبكة' });
-    }
-  });
+    });
+
+    app.post("/api/system/network-config", (req, res) => {
+      try {
+        const { customDomain, serverPort, customPort } = req.body || {};
+        if (!currentState.shopInfo) {
+          currentState.shopInfo = { ...defaultShopInfo };
+        }
+
+        if (customDomain !== undefined) {
+          currentState.shopInfo.customDomain = String(customDomain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+        }
+        const rawPortInput = serverPort !== undefined ? serverPort : customPort;
+        if (rawPortInput !== undefined) {
+          const p = parseInt(String(rawPortInput), 10);
+          if (!isNaN(p) && p > 0 && p <= 65535) {
+            currentState.shopInfo.serverPort = p === 443 ? 80 : p;
+          }
+        } else if (currentState.shopInfo.serverPort === 443) {
+          currentState.shopInfo.serverPort = 80;
+        }
+        if (!currentState.shopInfo.serverPort || currentState.shopInfo.serverPort === 443) {
+          currentState.shopInfo.serverPort = 80;
+        }
+        currentState.shopInfo.enableHttps = false;
+
+        currentState.version = (currentState.version || 100) + 1;
+        currentState.lastUpdated = new Date().toISOString();
+        currentState.lastUpdatedTimestamp = Date.now();
+
+        const updateLog = {
+          id: Date.now().toString(),
+          timestamp: new Date().toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }),
+          title: 'تحديث إعدادات الشبكة والدومين 🌐',
+          detail: `تم تحديث عنوان الدومين إلى (${currentState.shopInfo.customDomain}) والمنفذ (${currentState.shopInfo.serverPort || 80}) عبر بروتوكول HTTP.`
+        };
+        currentState.historyLogs = [updateLog, ...(currentState.historyLogs || [])].slice(0, 50);
+
+        saveStateToDisk();
+        broadcastSseUpdate();
+
+        return res.json({
+          success: true,
+          message: 'تم حفظ إعدادات الشبكة والدومين (HTTP) بنجاح!',
+          customDomain: currentState.shopInfo.customDomain,
+          serverPort: currentState.shopInfo.serverPort,
+          enableHttps: false
+        });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err?.message || 'فشل حفظ إعدادات الشبكة' });
+      }
+    });
 
   // Upload SSL Certificate, CA Chain, P7B, or Key dynamically for ANY domain
   app.post("/api/system/upload-ssl", (req, res) => {
@@ -2460,6 +3027,7 @@ ${lic.licenseKey}
 
       fs.writeFileSync(targetFilePath, buffer);
       console.log(`[SSL Manager] Successfully saved SSL file: ${targetFilePath} (${buffer.length} bytes)`);
+      refreshActiveHttpsHandler();
 
       // If it's a certificate file (.crt, .pem, .cer), inspect it and extract domains
       let extractedDomains: string[] = [];
@@ -2541,6 +3109,7 @@ ${lic.licenseKey}
 
       if (fs.existsSync(filePath)) {
         fs.unlinkSync(filePath);
+        refreshActiveHttpsHandler();
         return res.json({ success: true, message: `تم حذف الملف ${safeName} بنجاح.` });
       } else {
         return res.status(404).json({ success: false, error: 'الملف غير موجود.' });
@@ -2644,9 +3213,9 @@ ${lic.licenseKey}
       res.json({
         success: true,
         configuredDomain: targetDomain,
-        targetUrl: `https://${targetDomain}/`,
+        targetUrl: `http://${targetDomain}/`,
         currentPort: PORT,
-        isHttpsActive: req.secure || req.headers['x-forwarded-proto'] === 'https',
+        isHttpsActive: false,
         uploadedFiles,
         files: {
           certFile: Boolean(certFile),
@@ -2668,25 +3237,35 @@ ${lic.licenseKey}
         iis: {
           webConfigExists,
           recommended: true,
-          mode: 'IIS Reverse Proxy to Port 3000 with Port 443 SSL Binding'
+          mode: 'IIS Reverse Proxy to Port 3000 via HTTP Port 80'
         }
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'خطأ أثناء فحص حالة SSL' });
+      res.status(500).json({ success: false, error: err?.message || 'خطأ أثناء فحص الحالة' });
     }
   });
 
-  // Test live connection to domain
-  app.post("/api/system/test-ssl", async (req, res) => {
+  // Test live HTTP connection to domain
+  app.post(["/api/system/test-ssl", "/api/system/test-http"], async (req, res) => {
     const domain = req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net';
-    const cleanDomain = String(domain).trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    const url = `https://${cleanDomain}/api/health`;
+    const cleanDomain = String(domain).trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const rawPort = req.body?.port || currentState.shopInfo?.serverPort;
+    const parsedPort = parseInt(String(rawPort || '80'), 10);
+    const effectivePort = (!isNaN(parsedPort) && parsedPort > 0 && parsedPort !== 443) ? parsedPort : 80;
+    const portSuffix = effectivePort !== 80 ? `:${effectivePort}` : '';
+    const url = `http://${cleanDomain}${portSuffix}/api/health`;
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
+      const timeoutId = setTimeout(() => {
+        try { controller.abort(new Error('timeout')); } catch { controller.abort(); }
+      }, 6000);
+      let response: Response;
+      try {
+        response = await fetch(url, { signal: controller.signal });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       return res.json({
         success: true,
@@ -2694,13 +3273,17 @@ ${lic.licenseKey}
         status: response.status,
         statusText: response.statusText,
         ok: response.ok,
-        message: `تم الاتصال بالدومين (${cleanDomain}) عبر HTTPS بنجاح!`
+        message: `تم الاتصال بالدومين (${cleanDomain}) عبر HTTP بنجاح!`
       });
     } catch (err: any) {
+      const rawMsg = typeof err === 'string' ? err : (err?.message || '');
+      const isAbort = err?.name === 'AbortError' || rawMsg.toLowerCase().includes('abort') || rawMsg === 'timeout';
       return res.json({
         success: false,
         testedUrl: url,
-        error: err?.message || `تعذر الوصول المباشر للدومين (${cleanDomain}) حالياً (تأكد من توجيه DNS واكتمال ضبط IIS أو فتح المنفذ 443)`
+        error: isAbort
+          ? `انتهت مهلة فحص HTTP للدومين (${cleanDomain}) - تأكد من فتح المنفذ ${effectivePort} وتوجيه الدومين نحو السيرفر.`
+          : (rawMsg || `تعذر الوصول المباشر للدومين (${cleanDomain}) عبر HTTP حالياً (تأكد من توجيه DNS وضبط IIS على المنفذ ${effectivePort})`)
       });
     }
   });
@@ -2845,6 +3428,7 @@ ${lic.licenseKey}
       broadcastSseUpdate();
 
       console.log(`[Differential Update] Examined ${totalExamined} files: ${extractedFiles.length} modified/written, ${skippedFiles.length} identical/skipped.`);
+      const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
       return res.json({
         success: true,
@@ -2852,7 +3436,8 @@ ${lic.licenseKey}
         version: newVersion,
         filesCount: extractedFiles.length,
         skippedCount: skippedFiles.length,
-        totalChecked: totalExamined
+        totalChecked: totalExamined,
+        restarting: willAutoRestart,
       });
     } else {
       // JSON data update package
@@ -2979,10 +3564,17 @@ ${lic.licenseKey}
     }
   });
 
-  // Universal fallback for any POST or PUT targeting the API (e.g. /api/save, /api/update, /api/rates, etc.)
+  // Universal fallback for any POST or PUT targeting state endpoints (e.g. /api/save, /api/update, /api/rates)
   app.use('/api', (req, res, next) => {
     if (req.method === 'POST' || req.method === 'PUT') {
-      if (req.path === '/proxy' || req.path === '/reset' || req.path === '/clear' || req.path === '/restore-defaults' || req.path.startsWith('/system')) {
+      if (
+        req.path === '/proxy' ||
+        req.path === '/reset' ||
+        req.path === '/clear' ||
+        req.path === '/restore-defaults' ||
+        req.path.startsWith('/system') ||
+        req.path.startsWith('/upload')
+      ) {
         return next();
       }
       return handlePostState(req, res);
@@ -3041,6 +3633,106 @@ ${lic.licenseKey}
     res.json({ success: true, message: "Database reset to defaults successfully" });
   });
 
+  const buildDynamicManifest = (mode: 'admin' | 'display', rawBranch: string) => {
+    const branchSlug = rawBranch ? sanitizeBranchSlug(rawBranch) : '';
+    const shopName = currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة';
+
+    const startUrl = mode === 'admin'
+      ? (branchSlug ? `/admin?branch=${encodeURIComponent(branchSlug)}` : '/admin')
+      : (branchSlug ? `/display?branch=${encodeURIComponent(branchSlug)}` : '/display');
+
+    if (mode === 'admin') {
+      return {
+        id: startUrl,
+        name: `لوحة التحكم - ${shopName}`,
+        short_name: 'لوحة التحكم',
+        description: 'لوحة إدارة والتحكم بأسعار الصرف والعملات',
+        start_url: startUrl,
+        scope: '/admin',
+        display: 'standalone',
+        orientation: 'any',
+        dir: 'rtl',
+        lang: 'ar',
+        background_color: '#081426',
+        theme_color: '#0b1f3a',
+        icons: [
+          { src: '/icons/admin-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icons/admin-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/icons/admin-icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      };
+    }
+
+    return {
+      id: startUrl,
+      name: `شاشة الأسعار - ${shopName}`,
+      short_name: 'أسعار الصرف',
+      description: 'شاشة عرض أسعار الصرف والعملات المباشرة',
+      start_url: startUrl,
+      scope: '/display',
+      display: 'standalone',
+      orientation: 'any',
+      dir: 'rtl',
+      lang: 'ar',
+      background_color: '#0a0f1d',
+      theme_color: '#008751',
+      icons: [
+        { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    };
+  };
+
+  // Dynamic PWA Web App Manifest: Isolates Display Web App (/display) from Admin Web App (/admin)
+  app.get('/api/manifest.json', (req, res) => {
+    const referer = String(req.headers.referer || '');
+    const mode =
+      req.query.mode === 'admin' || (!req.query.mode && referer.includes('/admin'))
+        ? 'admin'
+        : 'display';
+    let rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+    if (!rawBranch && referer) {
+      try {
+        const refUrl = new URL(referer);
+        rawBranch = refUrl.searchParams.get('branch') || '';
+      } catch {}
+    }
+    const manifest = buildDynamicManifest(mode, rawBranch);
+
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(manifest);
+  });
+
+  // Fallback dynamic manifest endpoints in case browser/OS resolves ./manifest.json or /manifest.json directly
+  app.get(['/manifest.json', '/admin/manifest.json', '/display/manifest.json'], (req, res) => {
+    const referer = String(req.headers.referer || '');
+    const isAdmin =
+      req.path.startsWith('/admin') ||
+      req.query.mode === 'admin' ||
+      (!req.path.startsWith('/display') && referer.includes('/admin'));
+    let rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+    if (!rawBranch && referer) {
+      try {
+        const refUrl = new URL(referer);
+        rawBranch = refUrl.searchParams.get('branch') || '';
+      } catch {}
+    }
+    const manifest = buildDynamicManifest(isAdmin ? 'admin' : 'display', rawBranch);
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(manifest);
+  });
+
+  // Ensure /sw.js is always served fresh with explicit Service-Worker-Allowed header
+  app.get('/sw.js', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    next();
+  });
+
   // Strictly protect API: return JSON 404 for any unhandled /api/* request to guarantee it never falls through to index.html
   app.all('/api/*', (req, res) => {
     console.warn(`[API 404] Requested endpoint not found: ${req.method} ${req.originalUrl}`);
@@ -3050,6 +3742,83 @@ ${lic.licenseKey}
       requestedPath: req.path,
       method: req.method
     });
+  });
+
+  const isAllowedHtmlPageRoute = (reqPath: string): boolean => {
+    return (
+      reqPath === '/admin' ||
+      reqPath === '/admin/' ||
+      reqPath === '/display' ||
+      reqPath === '/display/'
+    );
+  };
+
+  const isAndroidTvApkRequest = (req: express.Request): boolean => {
+    const ua = String(req.headers['user-agent'] || '');
+    const apkHeader = String(req.headers['x-ataa-tv-apk'] || '');
+    return ua.includes('AtaaRatesTV') || apkHeader === '1' || apkHeader === 'true';
+  };
+
+  const applyScopedManifestToHtml = (html: string, req: express.Request): string => {
+    const isAdmin = req.path.startsWith('/admin');
+    const rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+    const branchParam = rawBranch ? `&branch=${encodeURIComponent(sanitizeBranchSlug(rawBranch))}` : '';
+    const manifestHref = `/api/manifest.json?mode=${isAdmin ? 'admin' : 'display'}${branchParam}`;
+    const shopName = currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة';
+
+    let out = html
+      .replace(/href=(["'])(?:\.?\/)?(?:api\/)?manifest\.json(?:\?[^"']*)?\1/gi, `href="${manifestHref}"`)
+      .replace(/href=(["'])\.?\/favicon\.ico\1/gi, 'href="/favicon.ico"')
+      .replace(
+        /href=(["'])\.?\/icons\/icon-192\.png\1/gi,
+        `href="${isAdmin ? '/icons/admin-icon-192.png' : '/icons/icon-192.png'}"`
+      )
+      .replace(
+        /href=(["'])\.?\/apple-touch-icon\.png\1/gi,
+        `href="${isAdmin ? '/icons/admin-apple-touch-icon.png' : '/apple-touch-icon.png'}"`
+      );
+
+    if (isAdmin) {
+      out = out
+        .replace(/<title>[^<]*<\/title>/i, `<title>لوحة التحكم - ${shopName}</title>`)
+        .replace(
+          /(<meta\s+name=["']apple-mobile-web-app-title["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1لوحة التحكم$2'
+        )
+        .replace(
+          /(<meta\s+name=["']theme-color["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1#0b1f3a$2'
+        )
+        .replace(
+          /(<meta\s+name=["']description["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1لوحة إدارة والتحكم بأسعار الصرف والعملات$2'
+        );
+    } else {
+      out = out
+        .replace(/<title>[^<]*<\/title>/i, `<title>شاشة الأسعار - ${shopName}</title>`)
+        .replace(
+          /(<meta\s+name=["']apple-mobile-web-app-title["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1أسعار الصرف$2'
+        )
+        .replace(
+          /(<meta\s+name=["']theme-color["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1#008751$2'
+        )
+        .replace(
+          /(<meta\s+name=["']description["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+          '$1شاشة عرض أسعار الصرف والعملات المباشرة$2'
+        );
+    }
+    return out;
+  };
+
+  // Strictly block root `/` and `/index.html` for all regular browsers,
+  // while isolating & allowing the Android TV APK (User-Agent: AtaaRatesTV) to connect cleanly without needing /display
+  app.all(['/', '/index.html'], (req, res, next) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') && isAndroidTvApkRequest(req)) {
+      return next();
+    }
+    return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
   });
 
   // In production (bundled CJS), serve static files. In development (AI Studio), mount Vite middlewares
@@ -3062,158 +3831,180 @@ ${lic.licenseKey}
     ];
     const staticDistPath = distCandidates.find(p => fs.existsSync(path.join(p, 'index.html'))) || path.resolve(APP_ROOT, 'dist');
     console.log(`[Static Web Server] Serving pre-compiled frontend from: ${staticDistPath}`);
-    app.use(express.static(staticDistPath));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
-        return next();
+    
+    // Robust asset serving: serve assets whether accessed on /admin, /admin/, /display, or /display/
+    const assetsDir = path.join(staticDistPath, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      app.use(['/assets', '/display/assets', '/admin/assets'], express.static(assetsDir));
+    }
+    
+    // Disable directory index fallback so `/` NEVER serves index.html to normal browsers
+    app.use(express.static(staticDistPath, { index: false }));
+
+    // Serve SPA HTML exclusively on /admin, /display, or isolated Android TV APK requests on /
+    app.get(['/', '/index.html', '/admin', '/admin/', '/display', '/display/'], (req, res) => {
+      if ((req.path === '/' || req.path === '/index.html') && !isAndroidTvApkRequest(req)) {
+        return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
       }
-      res.sendFile(path.join(staticDistPath, 'index.html'));
+      const indexHtmlPath = path.join(staticDistPath, 'index.html');
+      const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+      const scopedHtml = applyScopedManifestToHtml(rawHtml, req);
+      res.status(200).set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      }).send(scopedHtml);
+    });
+
+    // Reject all unknown routes with strict HTTP 404 (no fallback to index.html)
+    app.use((_req, res) => {
+      res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
     });
   } else {
-    // Development mode: mount Vite middlewares as required by AI Studio guidelines
+    // Development mode: mount Vite with appType 'custom' so Vite never serves index.html on `/` or unknown routes
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: "spa",
+      appType: "custom",
     });
+
+    app.get(['/', '/index.html', '/admin', '/admin/', '/display', '/display/'], async (req, res, next) => {
+      if ((req.path === '/' || req.path === '/index.html') && !isAndroidTvApkRequest(req)) {
+        return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
+      }
+      try {
+        const indexHtmlPath = path.join(APP_ROOT, 'index.html');
+        const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, applyScopedManifestToHtml(rawHtml, req));
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        }).send(transformed);
+      } catch (e) {
+        next(e);
+      }
+    });
+
+    // Serve public/ assets (like /manifest.json, /icons/*, /sounds/*, /ATAA-Rates-TV.apk) while blocking / and /index.html for browsers
     app.use(vite.middlewares);
+
+    // Reject any remaining unknown routes with strict HTTP 404 (only allow /admin, /display, or isolated APK root)
+    app.use((req, res, next) => {
+      if (isAllowedHtmlPageRoute(req.path) || ((req.path === '/' || req.path === '/index.html') && isAndroidTvApkRequest(req))) {
+        return next();
+      }
+      return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
+    });
   }
 
   // Resolve SSL Credentials (supports PFX or standard PEM CRT + KEY + CA-BUNDLE)
-  const searchDirs = [
-    path.join(APP_ROOT, 'certs'),
-    path.join(process.cwd(), 'certs'),
-    path.join(APP_ROOT, 'ssl'),
-    APP_ROOT,
-    process.cwd()
-  ];
+  const sslServerOptions = refreshActiveHttpsHandler();
 
-  const findFileInDirs = (names: string[]): string | null => {
-    for (const dir of searchDirs) {
-      for (const name of names) {
-        const p = path.join(dir, name);
-        if (fs.existsSync(p)) return p;
-      }
-    }
-    return null;
+  // Dual-protocol HTTP + HTTPS TCP multiplexer (used on port 8844 so BOTH http:// and https:// work,
+  // or fast-rejects TLS when no SSL cert is present so browsers fall back to http:// immediately)
+  const createDualProtocolMuxServer = (httpHandler: http.Server): net.Server => {
+    return net.createServer({ pauseOnConnect: true }, (socket) => {
+      socket.on('error', () => {
+        try { if (!socket.destroyed) socket.destroy(); } catch {}
+      });
+      socket.setTimeout(10000);
+      const onPrePeekTimeout = () => {
+        try { if (!socket.destroyed) socket.destroy(); } catch {}
+      };
+      socket.once('timeout', onPrePeekTimeout);
+
+      socket.once('readable', () => {
+        socket.removeListener('timeout', onPrePeekTimeout);
+        socket.setTimeout(0);
+        const firstByte = socket.read(1) as Buffer | null;
+        if (!firstByte || firstByte.length === 0) {
+          try { if (!socket.destroyed) socket.destroy(); } catch {}
+          return;
+        }
+        socket.unshift(firstByte);
+
+        // 0x16 = TLS Handshake (ClientHello)
+        const isTls = firstByte[0] === 0x16;
+        if (isTls) {
+          if (activeHttpsHandler) {
+            activeHttpsHandler.emit('connection', socket);
+            socket.resume();
+          } else {
+            // Reject TLS immediately (instead of hanging) so browser HTTPS-First upgrades fall back to HTTP cleanly
+            try { if (!socket.destroyed) socket.destroy(); } catch {}
+          }
+        } else {
+          httpHandler.emit('connection', socket);
+          socket.resume();
+        }
+      });
+    });
   };
 
-  const findByExt = (exts: string[], excludeKeywords: string[] = []): string | null => {
-    for (const dir of searchDirs) {
-      if (fs.existsSync(dir)) {
-        try {
-          const files = fs.readdirSync(dir);
-          const match = files.find(f => {
-            const ext = path.extname(f).toLowerCase();
-            const lower = f.toLowerCase();
-            return exts.includes(ext) && !excludeKeywords.some(kw => lower.includes(kw));
-          });
-          if (match) return path.join(dir, match);
-        } catch (e) {}
-      }
-    }
-    return null;
-  };
+  // 1. Primary Server on PORT (default 3000 for dev / IIS reverse proxy; dual-protocol if PORT === 8844)
+  const httpServer = http.createServer(app);
+  httpServer.on('clientError', (_err, sock) => {
+    try { if (!sock.destroyed) sock.destroy(); } catch {}
+  });
 
-  const pfxPath = process.env.PFX_PATH || findFileInDirs(['ataarates_net.pfx', 'server.pfx', 'cert.pfx']) || findByExt(['.pfx', '.p12']);
-  const pfxPassword = process.env.PFX_PASSWORD || '';
-  const certPath = process.env.SSL_CERT_PATH || findFileInDirs(['ataarates_net.crt', 'server.crt', 'certificate.crt', 'cert.crt']) || findByExt(['.crt', '.pem', '.cer'], ['ca-bundle', 'chain', 'intermediate']);
-  const keyPath = process.env.SSL_KEY_PATH || findFileInDirs(['ataarates_net.key', 'server.key', 'private.key']) || findByExt(['.key']);
-  const caPath = process.env.SSL_CA_PATH || findFileInDirs(['ataarates_net.ca-bundle', 'ca-bundle.crt', 'ca.crt']) || findByExt(['.ca-bundle'], []);
-
-  let sslServerOptions: https.ServerOptions | null = null;
-
-  if (pfxPath && fs.existsSync(pfxPath)) {
-    try {
-      sslServerOptions = { pfx: fs.readFileSync(pfxPath), passphrase: pfxPassword };
-      console.log(`[SSL] Successfully loaded PFX certificate from: ${pfxPath}`);
-    } catch (e: any) {
-      console.error(`[SSL Error] Failed to read PFX certificate:`, e?.message);
-    }
-  } else if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
-    try {
-      const cert = fs.readFileSync(certPath);
-      const key = fs.readFileSync(keyPath);
-      const ca = caPath && fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined;
-      sslServerOptions = { cert, key, ca };
-      console.log(`[SSL] Successfully loaded CRT (${certPath}) and Private Key (${keyPath})`);
-    } catch (e: any) {
-      console.error(`[SSL Error] Failed to read CRT/KEY pair:`, e?.message);
-    }
-  }
-
-  // 1. If SSL credentials exist and running directly with HTTPS
-  if (sslServerOptions) {
-    try {
-      const httpsServer = https.createServer(sslServerOptions, app);
-      httpsServer.on('error', (err: any) => {
-        console.error(`[HTTPS Listen Error on port ${PORT}]:`, err?.message);
-      });
-      httpsServer.listen(PORT, "0.0.0.0", () => {
-        console.log(`==========================================================================`);
-        console.log(` [✓] ATAA Rates Server running on HTTPS: https://0.0.0.0:${PORT}`);
-        console.log(` [✓] Official Domain: https://ataarates.net/`);
-        console.log(` [✓] Central Database: ${DATABASE_FILE}`);
-        console.log(`==========================================================================`);
-      });
-
-      // If running on standard HTTPS port 443, also start HTTP port 80 redirect to HTTPS
-      if (PORT === 443) {
-        try {
-          const redirectApp = express();
-          redirectApp.use((req, res) => {
-            const host = req.headers.host ? req.headers.host.replace(/:\d+$/, '') : 'ataarates.net';
-            res.redirect(301, `https://${host}${req.url}`);
-          });
-          const httpRedirect = http.createServer(redirectApp);
-          httpRedirect.on('error', (err: any) => {
-            console.log(`[HTTP 80 Redirect]: Port 80 is unavailable or handled by IIS.`);
-          });
-          httpRedirect.listen(80, "0.0.0.0", () => {
-            console.log(` [✓] Port 80 HTTP -> HTTPS (443) redirect service active.`);
-          });
-        } catch (e) {}
-      }
-    } catch (sslErr: any) {
-      console.error(`Failed to initialize HTTPS, falling back to HTTP:`, sslErr?.message);
-    }
+  if (PORT === 8844) {
+    const primaryMux = createDualProtocolMuxServer(httpServer);
+    primaryMux.on('error', (err: any) => {
+      console.error(`[Dual-Protocol Listen Error on port ${PORT}]:`, err.message);
+    });
+    primaryMux.listen(8844, "0.0.0.0", () => {
+      console.log(`==========================================================================`);
+      console.log(` [✓] ATAA Rates Dual-Protocol Server (HTTP + HTTPS) running on port 8844`);
+      console.log(` [✓] Central Database: ${DATABASE_FILE}`);
+      console.log(`==========================================================================`);
+    });
   } else {
-    // 2. Standard HTTP server (Default for dev & production behind IIS Reverse Proxy)
-    const httpServer = http.createServer(app);
     httpServer.on('error', (err: any) => {
       console.error(`[HTTP Listen Error on port ${PORT}]:`, err.message);
     });
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(`==========================================================================`);
       console.log(` [✓] ATAA Rates Server running on http://0.0.0.0:${PORT}`);
-      console.log(` [✓] In IIS mode: IIS terminates HTTPS on port 443 for ataarates.net and`);
-      console.log(`     proxies traffic to internal port ${PORT} seamlessly via web.config.`);
+      console.log(` [✓] In IIS / Cloudflare mode: Proxies traffic to internal port ${PORT} seamlessly.`);
       console.log(` [✓] Central Database: ${DATABASE_FILE}`);
       console.log(`==========================================================================`);
     });
+  }
 
-    // Dual-port listening: if running in Node on 3000 (standard for IIS proxy),
-    // also attempt to bind 8844 if available (so users can connect directly without IIS if they prefer)
-    if (PORT === 3000) {
-      try {
-        const secondary = http.createServer(app);
-        secondary.on('error', (err: any) => {
-          if (err.code === 'EADDRINUSE') {
-            console.log(` [Info] Port 8844 is handled by IIS or already in use.`);
-          }
-        });
-        secondary.listen(8844, "0.0.0.0", () => {
-          console.log(` [Direct Access] Server also listening on direct port 8844 (http://0.0.0.0:8844)`);
-        });
-      } catch (e) {}
-    } else if (PORT === 8844) {
-      try {
-        const secondary = http.createServer(app);
-        secondary.on('error', () => {});
-        secondary.listen(3000, "0.0.0.0", () => {
-          console.log(` [IIS Proxy] Server also listening on port 3000 (http://0.0.0.0:3000)`);
-        });
-      } catch (e) {}
+  // 2. Direct Access Port 8844: Dual-protocol HTTP + HTTPS (for direct external or Android TV access)
+  if (PORT !== 8844) {
+    try {
+      const secondaryHttp = http.createServer(app);
+      secondaryHttp.on('clientError', (_err, sock) => {
+        try { if (!sock.destroyed) sock.destroy(); } catch {}
+      });
+      const secondaryMux = createDualProtocolMuxServer(secondaryHttp);
+      secondaryMux.on('error', (err: any) => {
+        if (err.code === 'EADDRINUSE') {
+          console.log(` [Info] Port 8844 is handled by IIS or already in use.`);
+        }
+      });
+      secondaryMux.listen(8844, "0.0.0.0", () => {
+        console.log(` [Direct Access] Port 8844 active (Dual-Protocol HTTP${activeHttpsHandler ? ' + HTTPS' : ' + Fast TLS Fallback'})`);
+      });
+    } catch (e) {}
+  }
+
+  // 3. Optional Direct HTTPS server (port 443) if SSL certificates exist and port 443 is available
+  if (sslServerOptions) {
+    try {
+      const httpsServer = https.createServer(sslServerOptions, app);
+      httpsServer.on('error', (err: any) => {
+        if (err.code === 'EADDRINUSE') {
+          console.log(` [SSL Notice] Port 443 is bound by Windows IIS / Web Server (IIS terminates SSL for ataarates.net).`);
+        } else {
+          console.error(`[HTTPS Error on port 443]:`, err?.message);
+        }
+      });
+      httpsServer.listen(443, "0.0.0.0", () => {
+        console.log(` [✓] Direct HTTPS active on port 443: https://0.0.0.0:443`);
+      });
+    } catch (sslErr: any) {
+      console.log(`[SSL Note] Direct 443 binding skipped (handled by IIS/Proxy):`, sslErr?.message);
     }
   }
 

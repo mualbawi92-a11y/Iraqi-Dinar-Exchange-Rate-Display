@@ -443,7 +443,7 @@ const renderInlineVectorFlag = (iso: string, cleanCode: string) => {
   }
 };
 
-export const FlagIcon: React.FC<FlagProps> = ({ 
+export const FlagIcon: React.FC<FlagProps> = React.memo(({ 
   code = '', 
   flagEmoji, 
   className = "w-13 h-9 rounded-lg shadow-xs border border-slate-300",
@@ -515,4 +515,4 @@ export const FlagIcon: React.FC<FlagProps> = ({
       )}
     </div>
   );
-};
+});

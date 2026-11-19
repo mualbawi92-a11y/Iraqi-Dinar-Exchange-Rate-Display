@@ -7,16 +7,46 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800;900&family=Almarai:wght@400;700;800&family=Cairo:wght@300;400;500;600;700;800;900&family=Chakra+Petch:ital,wght@0,600;0,700;1,700&family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Noto+Kufi+Arabic:wght@400;600;700;800;900&family=Noto+Sans+Arabic:wght@400;600;700;800;900&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet">
-    <link rel="manifest" href="/manifest.json" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link id="pwa-manifest" rel="manifest" href="/api/manifest.json" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="أسعار الصرف" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#008751" />
     <meta name="description" content="نظام وشاشة عرض أسعار الصرف والعملات الأجنبية" />
+    <script>
+      (function () {
+        try {
+          var p = window.location.pathname || '';
+          var isAdmin = p.indexOf('/admin') === 0;
+          var isDisplay = p.indexOf('/display') === 0;
+          if (!isAdmin && !isDisplay) return;
+          var sp = new URLSearchParams(window.location.search || '');
+          var br = sp.get('branch');
+          var bq = br ? '&branch=' + encodeURIComponent(br) : '';
+          var m = document.getElementById('pwa-manifest');
+          if (m && (m.getAttribute('href') || '').indexOf('mode=') === -1) {
+            m.setAttribute('href', '/api/manifest.json?mode=' + (isAdmin ? 'admin' : 'display') + bq);
+          }
+          if (isAdmin) {
+            document.title = 'لوحة التحكم - شركة عطاء الغري للصرافة';
+            var at = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+            if (at) at.setAttribute('content', 'لوحة التحكم');
+            var ai = document.querySelector('link[rel="apple-touch-icon"]');
+            if (ai) ai.setAttribute('href', '/icons/admin-apple-touch-icon.png');
+            var i192 = document.querySelector('link[rel="icon"][sizes="192x192"]');
+            if (i192) i192.setAttribute('href', '/icons/admin-icon-192.png');
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc) tc.setAttribute('content', '#0b1f3a');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body>
+  <body class="bg-[#040814] text-white overflow-hidden select-none" style="background-color: #040814; margin: 0; padding: 0;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

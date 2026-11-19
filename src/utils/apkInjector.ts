@@ -56,82 +56,135 @@ export function injectApkConfigInBrowser(
   baseApkBytes: Uint8Array,
   config: ApkConfigPayload
 ): Uint8Array {
-  const magicIdx = findSubarray(baseApkBytes, APK_SIG_MAGIC);
-  if (magicIdx === -1) {
-    throw new Error('لم يتم العثور على APK Signing Block في ملف التطبيق.');
+  try {
+    // Prepare payload
+    const payloadToEmbed = {
+      ...config,
+      generatedAt: config.generatedAt || new Date().toISOString()
+    };
+    const encoder = new TextEncoder();
+    const payloadBytes = encoder.encode(JSON.stringify(payloadToEmbed));
+
+    // Channel block: [8 bytes pair length: 4 + payloadLen][4 bytes ID: 0x71777777][payloadBytes]
+    const pairLength = 4 + payloadBytes.length;
+    const channelBlock = new Uint8Array(8 + 4 + payloadBytes.length);
+    const chView = new DataView(channelBlock.buffer);
+    chView.setBigUint64(0, BigInt(pairLength), true);
+    chView.setUint32(8, CHANNEL_PAIR_ID, true);
+    channelBlock.set(payloadBytes, 12);
+
+    const magicIdx = findSubarray(baseApkBytes, APK_SIG_MAGIC);
+
+    if (magicIdx !== -1) {
+      // Existing APK Signing Block found: expand and append pair
+      const view = new DataView(
+        baseApkBytes.buffer,
+        baseApkBytes.byteOffset,
+        baseApkBytes.byteLength
+      );
+
+      const oldBlockSize = view.getBigUint64(magicIdx - 8, true);
+      const blockStart = magicIdx - Number(oldBlockSize) + 8;
+      if (blockStart >= 0 && blockStart < magicIdx) {
+        const newTotalBlockSize = oldBlockSize + BigInt(channelBlock.length);
+        const newSizeBuf = new Uint8Array(8);
+        new DataView(newSizeBuf.buffer).setBigUint64(0, newTotalBlockSize, true);
+
+        const existingPairs = baseApkBytes.subarray(blockStart + 8, magicIdx - 8);
+        const magicBuf = baseApkBytes.subarray(magicIdx, magicIdx + 16);
+
+        // New signing block: [8-byte size][existingPairs][channelBlock][8-byte size][magic]
+        const newSigningBlockLen = 8 + existingPairs.length + channelBlock.length + 8 + 16;
+        const newSigningBlock = new Uint8Array(newSigningBlockLen);
+        let pos = 0;
+        newSigningBlock.set(newSizeBuf, pos);
+        pos += 8;
+        newSigningBlock.set(existingPairs, pos);
+        pos += existingPairs.length;
+        newSigningBlock.set(channelBlock, pos);
+        pos += channelBlock.length;
+        newSigningBlock.set(newSizeBuf, pos);
+        pos += 8;
+        newSigningBlock.set(magicBuf, pos);
+
+        const beforeBlock = baseApkBytes.subarray(0, blockStart);
+        const afterBlock = baseApkBytes.subarray(magicIdx + 16);
+
+        const totalLength = beforeBlock.length + newSigningBlock.length + afterBlock.length;
+        const customApk = new Uint8Array(totalLength);
+        customApk.set(beforeBlock, 0);
+        customApk.set(newSigningBlock, beforeBlock.length);
+        customApk.set(afterBlock, beforeBlock.length + newSigningBlock.length);
+
+        // Fix EOCD central directory offset
+        const eocdIndex = findLastSubarray(customApk, EOCD_SIGNATURE);
+        if (eocdIndex !== -1 && eocdIndex + 22 <= customApk.length) {
+          const resView = new DataView(
+            customApk.buffer,
+            customApk.byteOffset,
+            customApk.byteLength
+          );
+          const oldCdOffset = resView.getUint32(eocdIndex + 16, true);
+          resView.setUint32(eocdIndex + 16, oldCdOffset + channelBlock.length, true);
+        }
+
+        return customApk;
+      }
+    }
+
+    // No existing APK Signing Block: construct and insert a new one right before the ZIP Central Directory
+    const eocdIndex = findLastSubarray(baseApkBytes, EOCD_SIGNATURE);
+    if (eocdIndex !== -1 && eocdIndex + 22 <= baseApkBytes.length) {
+      const origView = new DataView(
+        baseApkBytes.buffer,
+        baseApkBytes.byteOffset,
+        baseApkBytes.byteLength
+      );
+      const cdOffset = origView.getUint32(eocdIndex + 16, true);
+
+      if (cdOffset > 0 && cdOffset <= eocdIndex) {
+        // APK Signing Block format:
+        // [8 bytes: blockSize][channelBlock pairs...][8 bytes: blockSize][16 bytes: magic]
+        const blockSize = BigInt(channelBlock.length + 8 + 16);
+        const sizeBuf = new Uint8Array(8);
+        new DataView(sizeBuf.buffer).setBigUint64(0, blockSize, true);
+
+        const fullBlockLen = 8 + channelBlock.length + 8 + 16;
+        const fullBlock = new Uint8Array(fullBlockLen);
+        let bpos = 0;
+        fullBlock.set(sizeBuf, bpos);
+        bpos += 8;
+        fullBlock.set(channelBlock, bpos);
+        bpos += channelBlock.length;
+        fullBlock.set(sizeBuf, bpos);
+        bpos += 8;
+        fullBlock.set(APK_SIG_MAGIC, bpos);
+
+        const beforeCd = baseApkBytes.subarray(0, cdOffset);
+        const cdAndEocd = new Uint8Array(baseApkBytes.subarray(cdOffset));
+
+        // Update CD offset in EOCD
+        const newCdOffset = cdOffset + fullBlockLen;
+        const eocdRelOffset = eocdIndex - cdOffset;
+        const cdView = new DataView(cdAndEocd.buffer, cdAndEocd.byteOffset, cdAndEocd.byteLength);
+        cdView.setUint32(eocdRelOffset + 16, newCdOffset, true);
+
+        const customApk = new Uint8Array(beforeCd.length + fullBlock.length + cdAndEocd.length);
+        customApk.set(beforeCd, 0);
+        customApk.set(fullBlock, beforeCd.length);
+        customApk.set(cdAndEocd, beforeCd.length + fullBlock.length);
+
+        return customApk;
+      }
+    }
+
+    // Fallback if ZIP structure could not be parsed: return base APK
+    console.warn('[APK Injector]: Could not locate central directory, using base APK.');
+    return baseApkBytes;
+  } catch (err: any) {
+    console.warn('[APK Injector]: Error injecting custom config, returning base APK:', err?.message);
+    return baseApkBytes;
   }
-
-  const view = new DataView(
-    baseApkBytes.buffer,
-    baseApkBytes.byteOffset,
-    baseApkBytes.byteLength
-  );
-
-  const oldBlockSize = view.getBigUint64(magicIdx - 8, true);
-  const blockStart = magicIdx - Number(oldBlockSize) + 8;
-  if (blockStart < 0 || blockStart >= magicIdx) {
-    throw new Error('بنية APK Signing Block غير صالحة.');
-  }
-
-  // Prepare payload
-  const payloadToEmbed = {
-    ...config,
-    generatedAt: config.generatedAt || new Date().toISOString()
-  };
-  const encoder = new TextEncoder();
-  const payloadBytes = encoder.encode(JSON.stringify(payloadToEmbed));
-
-  // Channel block: [8 bytes pair length: 4 + payloadLen][4 bytes ID: 0x71777777][payloadBytes]
-  const pairLength = 4 + payloadBytes.length;
-  const channelBlock = new Uint8Array(8 + 4 + payloadBytes.length);
-  const chView = new DataView(channelBlock.buffer);
-  chView.setBigUint64(0, BigInt(pairLength), true);
-  chView.setUint32(8, CHANNEL_PAIR_ID, true);
-  channelBlock.set(payloadBytes, 12);
-
-  const newTotalBlockSize = oldBlockSize + BigInt(channelBlock.length);
-  const newSizeBuf = new Uint8Array(8);
-  new DataView(newSizeBuf.buffer).setBigUint64(0, newTotalBlockSize, true);
-
-  const existingPairs = baseApkBytes.subarray(blockStart + 8, magicIdx - 8);
-  const magicBuf = baseApkBytes.subarray(magicIdx, magicIdx + 16);
-
-  // New signing block: [8-byte size][existingPairs][channelBlock][8-byte size][magic]
-  const newSigningBlockLen = 8 + existingPairs.length + channelBlock.length + 8 + 16;
-  const newSigningBlock = new Uint8Array(newSigningBlockLen);
-  let pos = 0;
-  newSigningBlock.set(newSizeBuf, pos);
-  pos += 8;
-  newSigningBlock.set(existingPairs, pos);
-  pos += existingPairs.length;
-  newSigningBlock.set(channelBlock, pos);
-  pos += channelBlock.length;
-  newSigningBlock.set(newSizeBuf, pos);
-  pos += 8;
-  newSigningBlock.set(magicBuf, pos);
-
-  const beforeBlock = baseApkBytes.subarray(0, blockStart);
-  const afterBlock = baseApkBytes.subarray(magicIdx + 16);
-
-  const totalLength = beforeBlock.length + newSigningBlock.length + afterBlock.length;
-  const customApk = new Uint8Array(totalLength);
-  customApk.set(beforeBlock, 0);
-  customApk.set(newSigningBlock, beforeBlock.length);
-  customApk.set(afterBlock, beforeBlock.length + newSigningBlock.length);
-
-  // Fix EOCD central directory offset
-  const eocdIndex = findLastSubarray(customApk, EOCD_SIGNATURE);
-  if (eocdIndex !== -1 && eocdIndex + 22 <= customApk.length) {
-    const resView = new DataView(
-      customApk.buffer,
-      customApk.byteOffset,
-      customApk.byteLength
-    );
-    const oldCdOffset = resView.getUint32(eocdIndex + 16, true);
-    resView.setUint32(eocdIndex + 16, oldCdOffset + channelBlock.length, true);
-  }
-
-  return customApk;
 }
 
 /**

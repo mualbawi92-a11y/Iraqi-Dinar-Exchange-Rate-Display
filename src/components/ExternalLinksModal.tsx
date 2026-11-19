@@ -94,19 +94,19 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
   const [selectedApkBranchSlug, setSelectedApkBranchSlug] = useState<string>('main');
   const [selectedApkDisplayUrl, setSelectedApkDisplayUrl] = useState<string>('');
 
-  // Determine origins
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://ataarates.net';
-  const pathname = typeof window !== 'undefined' ? window.location.pathname.replace(/\/+$/, '') : '';
-  const currentOriginUrl = `${origin}${pathname}`;
-  const customDomain = shopInfo.customDomain || 'ataarates.net';
-  const isHttps = shopInfo.enableHttps !== false;
-  const productionBaseUrl = `${isHttps ? 'https' : 'http'}://${customDomain}`;
+  // Determine HTTP origins
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://ataarates.net';
+  const customDomain = shopInfo?.customDomain || 'ataarates.net';
+  const rawServerPort = shopInfo?.serverPort;
+  const effectivePort = rawServerPort && rawServerPort !== 443 ? rawServerPort : 80;
+  const portSuffix = effectivePort && effectivePort !== 80 ? `:${effectivePort}` : '';
+  const productionBaseUrl = `http://${customDomain}${portSuffix}`;
 
-  const activeBaseUrl = useProductionDomain ? productionBaseUrl : currentOriginUrl;
+  const activeBaseUrl = useProductionDomain ? productionBaseUrl : origin;
 
   // Build display URL for a given branch slug
   const getDisplayUrl = (slug: string) => {
-    return `${activeBaseUrl}/?display=true&branch=${encodeURIComponent(slug)}#display`;
+    return `${activeBaseUrl}/display?branch=${encodeURIComponent(slug)}`;
   };
 
   // Synchronize branches with props or API if available
@@ -204,8 +204,7 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
   };
 
   const openDisplayScreen = (slug: string) => {
-    // If the user is on the preview/dev container, opening current origin ensures it works immediately
-    const targetUrl = `${origin}${pathname}/?display=true&branch=${encodeURIComponent(slug)}#display`;
+    const targetUrl = `${origin}/display?branch=${encodeURIComponent(slug)}`;
     window.open(targetUrl, '_blank');
   };
 

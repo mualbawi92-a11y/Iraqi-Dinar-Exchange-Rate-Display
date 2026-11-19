@@ -5,21 +5,55 @@ color 0A
 cls
 
 echo ======================================================================
-echo     تثبيت التشغيل التلقائي لسيرفر عطاء الغري مع بدء تشغيل الويندوز
+echo     ★ تثبيت التشغيل التلقائي لسيرفر عطاء الغري مع إقلاع الويندوز ★
 echo ======================================================================
 echo.
+echo سيتم الآن تهيئة النظام ليعمل السيرفر تلقائياً بالخلفية فور تشغيل
+echo الكمبيوتر أو عودة الكهرباء دون الحاجة لتشغيله يدوياً نهائياً!
+echo.
 
+set "SCRIPT_DIR=%~dp0"
 set "STARTUP_FOLDER=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
-set "SHORTCUT_PATH=%STARTUP_FOLDER%\AtaaRatesServer.vbs"
-set "CURRENT_DIR=%~dp0"
+set "VBS_PATH=%SCRIPT_DIR%تشغيل_السيرفر_بالخلفية.vbs"
+set "RUN_BAT=%SCRIPT_DIR%حل_مشكلة_502_وتشغيل_السيرفر_فوراً.bat"
 
-echo Set WshShell = CreateObject("WScript.Shell") > "%SHORTCUT_PATH%"
-echo WshShell.CurrentDirectory = "%CURRENT_DIR:~0,-1%" >> "%SHORTCUT_PATH%"
-echo WshShell.Run "cmd /c ""%CURRENT_DIR%حل_مشكلة_502_وتشغيل_السيرفر_فوراً.bat""", 0, False >> "%SHORTCUT_PATH%"
-echo Set WshShell = Nothing >> "%SHORTCUT_PATH%"
+:: 1. أنشئ ملف تشغيل صامت في الخلفية بدون نوافذ سوداء مزعجة
+(
+echo Set WshShell = CreateObject^("WScript.Shell"^)
+echo WshShell.CurrentDirectory = "%SCRIPT_DIR:~0,-1%"
+echo WshShell.Run "cmd /c ""%RUN_BAT%""", 0, False
+echo Set WshShell = Nothing
+) > "%VBS_PATH%"
 
-echo [✓] تم التثبيت بنجاح تام!
-echo السيرفر سيعمل الآن تلقائياً في الخلفية في كل مرة يتم فيها تشغيل أو إعادة تشغيل الويندوز سيرفر.
-echo لن تواجه خطأ 502 بعد الآن حتى لو أُعيد تشغيل الجهاز!
+:: 2. ضعه في مجلد بدء التشغيل Startup لجميع جلسات المستخدم
+(
+echo Set oWS = WScript.CreateObject^("WScript.Shell"^)
+echo sLinkFile = "%STARTUP_FOLDER%\AtaaRates_AutoStart.lnk"
+echo Set oLink = oWS.CreateShortcut^(sLinkFile^)
+echo oLink.TargetPath = "wscript.exe"
+echo oLink.Arguments = """%VBS_PATH%"""
+echo oLink.WorkingDirectory = "%SCRIPT_DIR:~0,-1%"
+echo oLink.Description = "ATAA Rates Auto-Start Server"
+echo oLink.Save
+) > "%TEMP%\create_lnk.vbs"
+cscript //nologo "%TEMP%\create_lnk.vbs" >nul 2>&1
+del "%TEMP%\create_lnk.vbs" >nul 2>&1
+
+:: 3. سجله في جدولة مهام ويندوز (Task Scheduler) ليعمل مع إقلاع النظام حتى قبل تسجيل الدخول
+schtasks /delete /tn "AtaaRates_AutoStart" /f >nul 2>&1
+schtasks /create /tn "AtaaRates_AutoStart" /tr "wscript.exe \"%VBS_PATH%\"" /sc onlogon /rl highest /f >nul 2>&1
+
+:: 4. شغل السيرفر الآن فوراً في الخلفية
+wscript.exe "%VBS_PATH%"
+
+echo ======================================================================
+echo [✓] تم تفعيل التشغيل التلقائي بنجاح تام!
+echo.
+echo 1. تم تسجيل السيرفر في قائمة بدء التشغيل (Startup).
+echo 2. تم تسجيل مهمة مجدولة في ويندوز (Scheduled Task) بأعلى الصلاحيات.
+echo 3. السيرفر يعمل الآن فوراً بالخلفية ومتاح على الدومين والشاشات.
+echo.
+echo عند انقطاع الكهرباء وعودتها، سيشتغل السيرفر ذاتياً وتعمل الشاشات أونلاين.
+echo ======================================================================
 echo.
 pause

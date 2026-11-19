@@ -50,21 +50,20 @@ Section "Client Application" SecMain
   WriteRegStr HKCU "Software\ExchangeRatesClient" "InstallDir" "$INSTDIR"
 
   ; Copy clean client files
-  File /r "../client_installer_payload\*.*"
+  File /r "../client_installer_payload/*.*"
 
   ; Explicitly bundle the full dist directory
   SetOutPath "$INSTDIR\dist"
-  File "../dist\server.cjs"
-  File "../dist\index.html"
-  File "../dist\manifest.json"
-  File "../dist\favicon.ico"
-  File "../dist\app-icon.png"
-  File "../dist\sw.js"
-  File "../dist\web.config"
+  File "../dist/server.cjs"
+  File "../dist/index.html"
+  File "../dist/manifest.json"
+  File "../dist/favicon.ico"
+  File "../dist/app-icon.png"
+  File "../dist/sw.js"
+  File "../dist/web.config"
   SetOutPath "$INSTDIR\dist\assets"
-  File /r "../dist\assets\*.*"
-  SetOutPath "$INSTDIR\dist\sounds"
-  File /r "../dist\sounds\*.*"
+  File "../dist/assets/*.js"
+  File "../dist/assets/*.css"
   SetOutPath "$INSTDIR"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"

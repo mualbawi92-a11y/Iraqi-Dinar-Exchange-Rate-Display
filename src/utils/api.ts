@@ -102,7 +102,18 @@ export function getActiveBranch(): string {
       }
     }
 
-    // 3. Fallback to localStorage
+    // 3. Fallback to Android TV APK User-Agent branch metadata (e.g. "AtaaRatesTV/2.1 (... Branch:najaf-7697)")
+    if (typeof navigator !== 'undefined' && navigator.userAgent) {
+      const uaMatch = navigator.userAgent.match(/AtaaRatesTV\/[^\)]*Branch:([^);\s]+)/i);
+      if (uaMatch && uaMatch[1]) {
+        const cleanUaBranch = uaMatch[1].toLowerCase().trim().replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 60);
+        if (cleanUaBranch && cleanUaBranch.replace(/[-_]/g, '').length > 0 && cleanUaBranch !== 'main') {
+          return cleanUaBranch;
+        }
+      }
+    }
+
+    // 4. Fallback to localStorage
     const saved = localStorage.getItem('ataa_active_branch_v62') || localStorage.getItem('ataa_active_branch');
     if (saved) {
       let cleanSaved = '';
@@ -209,28 +220,33 @@ export async function fetchServerState(branchSlug?: string): Promise<AppServerSt
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const timeoutId = setTimeout(() => {
+      try { controller.abort('timeout'); } catch { controller.abort(); }
+    }, 6000);
 
-    const res = await safeFetch(primaryUrl, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        'Accept': 'application/json',
-        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
-        'Pragma': 'no-cache',
-        'Expires': '0'
-      }
-    });
-    clearTimeout(timeoutId);
+    try {
+      const res = await safeFetch(primaryUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Expires': '0'
+        }
+      });
 
-    if (res.ok) {
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const data = await res.json();
-        if (data && (data.usdData || Array.isArray(data.currencies) || data.shopInfo)) {
-          return data as AppServerState;
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = await res.json();
+          if (data && (data.usdData || Array.isArray(data.currencies) || data.shopInfo)) {
+            return data as AppServerState;
+          }
         }
       }
+    } finally {
+      clearTimeout(timeoutId);
     }
   } catch (err) {
     // Network error or timeout when reaching server
@@ -267,30 +283,35 @@ export async function checkServerStatus(): Promise<{
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const timeoutId = setTimeout(() => {
+      try { controller.abort('timeout'); } catch { controller.abort(); }
+    }, 5000);
 
-    const res = await safeFetch(healthUrl, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: { 
-        'Accept': 'application/json',
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-        'Pragma': 'no-cache'
-      }
-    });
-    clearTimeout(timeoutId);
+    try {
+      const res = await safeFetch(healthUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { 
+          'Accept': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Pragma': 'no-cache'
+        }
+      });
 
-    if (res.ok) {
-      const json = await res.json();
-      if (json && json.status === 'ok') {
-        return {
-          connected: true,
-          isBackendActive: true,
-          serverUrl: getActiveApiBaseUrl() || window.location.origin,
-          message: 'سيرفر التطبيق متصل ويعمل بنجاح',
-          version: json.version
-        };
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.status === 'ok') {
+          return {
+            connected: true,
+            isBackendActive: true,
+            serverUrl: getActiveApiBaseUrl() || window.location.origin,
+            message: 'سيرفر التطبيق متصل ويعمل بنجاح',
+            version: json.version
+          };
+        }
       }
+    } finally {
+      clearTimeout(timeoutId);
     }
   } catch (err) {}
 
@@ -332,22 +353,14 @@ export async function saveServerState(
   const activeSlug = branchSlug || getActiveBranch();
   const timestamp = payload.lastUpdatedTimestamp || Date.now();
 
-  const candidateUrls = [
-    `/api/state?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`,
-    `/api/rates?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`,
-    buildApiUrl('/api/state', { t: timestamp, branch: activeSlug }),
-    buildApiUrl('/api/rates', { t: timestamp, branch: activeSlug }),
-    buildApiUrl('/api/database', { t: timestamp, branch: activeSlug }),
-    `${window.location.origin}/api/state?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`
-  ];
-
-  // Direct port 3000 fallback (bypasses IIS proxy if IIS returns 502)
-  if (typeof window !== 'undefined' && window.location.port !== '3000') {
-    candidateUrls.push(
-      `http://${window.location.hostname}:3000/api/state?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`,
-      `http://${window.location.hostname}:3000/api/rates?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`
-    );
+  const candidateUrls: string[] = [];
+  const primaryApiUrl = buildApiUrl('/api/state', { t: timestamp, branch: activeSlug });
+  candidateUrls.push(primaryApiUrl);
+  if (primaryApiUrl !== `/api/state?t=${timestamp}&branch=${encodeURIComponent(activeSlug)}` && !primaryApiUrl.startsWith('/api/state')) {
+    candidateUrls.push(`/api/state?branch=${encodeURIComponent(activeSlug)}&t=${timestamp}`);
   }
+  // Single lightweight alias fallback if reverse proxy blocks /api/state
+  candidateUrls.push(buildApiUrl('/api/rates', { t: timestamp, branch: activeSlug }));
 
   const bodyData = {
     ...payload,
@@ -355,15 +368,16 @@ export async function saveServerState(
     lastUpdatedTimestamp: timestamp
   };
 
-  // Try candidate endpoints in sequence until one succeeds
   let lastStatus = 0;
   let lastErrorMsg = '';
 
-  for (const url of candidateUrls) {
+  for (let i = 0; i < candidateUrls.length; i++) {
+    const url = candidateUrls[i];
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      try { controller.abort('timeout'); } catch { controller.abort(); }
+    }, 20000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-
       const res = await safeFetch(url, {
         method: 'POST',
         signal: controller.signal,
@@ -375,7 +389,6 @@ export async function saveServerState(
         },
         body: JSON.stringify(bodyData)
       });
-      clearTimeout(timeoutId);
 
       lastStatus = res.status;
 
@@ -391,39 +404,22 @@ export async function saveServerState(
           };
         }
       }
-    } catch (err: any) {
-      lastErrorMsg = err?.message || '';
-      // Try next candidate endpoint
-    }
-  }
 
-  // If initial pass failed (e.g. server was restarting), wait 350ms and do one final retry on /api/state
-  try {
-    await new Promise(r => setTimeout(r, 350));
-    const retryUrl = `/api/state?branch=${encodeURIComponent(activeSlug)}&_r=${Date.now()}`;
-    const res = await fetch(retryUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(bodyData)
-    });
-    if (res.ok) {
-      const result = await res.json();
-      if (result && result.success) {
-        return {
-          success: true,
-          serverUrl: retryUrl,
-          version: result.version,
-          lastUpdatedTimestamp: result.lastUpdatedTimestamp,
-          state: result.state
-        };
+      // Do not waste time trying fallback URLs on explicit 400 validation errors
+      if (res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 405 && res.status !== 408) {
+        const errJson = await res.json().catch(() => null);
+        lastErrorMsg = errJson?.error || '';
+        break;
       }
+    } catch (err: any) {
+      const rawMsg = typeof err === 'string' ? err : (err?.message || '');
+      const isAbort = err?.name === 'AbortError' || rawMsg === 'timeout' || rawMsg.toLowerCase().includes('abort');
+      lastErrorMsg = isAbort
+        ? 'انتهت مهلة الاتصال بالسيرفر أثناء الحفظ (تأكد من الاتصال أو حاول مجدداً).'
+        : rawMsg;
+    } finally {
+      clearTimeout(timeoutId);
     }
-    lastStatus = res.status;
-  } catch (err: any) {
-    lastErrorMsg = err?.message || lastErrorMsg;
   }
 
   let detailedError = lastStatus ? `فشل الحفظ في السيرفر المركزي (رمز الاستجابة: ${lastStatus})` : (lastErrorMsg || 'تعذر الاتصال بالسيرفر المركزي لحفظ التعديلات');

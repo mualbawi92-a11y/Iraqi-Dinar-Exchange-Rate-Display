@@ -63,25 +63,25 @@ Section "ATAA Rates Application" SecMain
   WriteRegStr HKCU "Software\ATAARates" "InstallDir" "$INSTDIR"
 
   ; Copy all application files recursively from installer_payload
-  File /r "../installer_payload\*.*"
+  File /r "../installer_payload/*.*"
 
   ; Explicitly bundle the full dist directory
   SetOutPath "$INSTDIR\dist"
-  File "../dist\server.cjs"
-  File "../dist\index.html"
-  File "../dist\manifest.json"
-  File "../dist\favicon.ico"
-  File "../dist\app-icon.png"
-  File "../dist\sw.js"
-  File "../dist\web.config"
+  File "../dist/server.cjs"
+  File "../dist/index.html"
+  File "../dist/manifest.json"
+  File "../dist/favicon.ico"
+  File "../dist/app-icon.png"
+  File "../dist/sw.js"
   SetOutPath "$INSTDIR\dist\assets"
-  File /r "../dist\assets\*.*"
-  SetOutPath "$INSTDIR\dist\sounds"
-  File /r "../dist\sounds\*.*"
+  File "../dist/assets/*.js"
+  File "../dist/assets/*.css"
 
-  ; Bundle Client Installer Package for offline client exports
+  ; Bundle Client Installer Package for 100% offline client exports on the user's PC
   SetOutPath "$INSTDIR\packages"
   File "/oname=ATAA-Rates-Client-Setup.exe" "../ATAA-Rates-Client-Setup.exe"
+  File "/oname=ATAA-Rates-TV.apk" "../public/ATAA-Rates-TV.apk"
+
   SetOutPath "$INSTDIR"
 
   ; Create Uninstaller

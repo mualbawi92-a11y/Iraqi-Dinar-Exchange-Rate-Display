@@ -96,17 +96,14 @@ export const Header: React.FC<HeaderProps> = ({
               
               <div className="w-px h-5 bg-slate-300"></div>
 
-              {/* 2. Auto-Refresh & Countdown timer badge (مؤشر تلقائي) */}
+              {/* 2. Live Auto-Sync Status Indicator without standalone seconds counter */}
               <div 
                 className="flex items-center gap-1.5 bg-white px-2 sm:px-2.5 py-1 rounded-xl border border-slate-200 shadow-2xs select-none"
               >
                 <RefreshCw className={`w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600 ${refreshSecondsLeft <= 2 ? 'animate-spin' : ''}`} />
-                <div className="text-[11px] sm:text-xs font-bold text-slate-700 flex items-center gap-1">
-                  <span>فحص البيانات:</span>
-                  <span className="font-mono text-emerald-700 font-black text-[11px] sm:text-xs min-w-[20px] text-center bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200">
-                    {refreshSecondsLeft}ث
-                  </span>
-                </div>
+                <span className="text-[11px] sm:text-xs font-bold text-slate-700">
+                  تحديث تلقائي مباشر
+                </span>
               </div>
 
             </div>

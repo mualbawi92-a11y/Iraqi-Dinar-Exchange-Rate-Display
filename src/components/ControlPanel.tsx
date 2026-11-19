@@ -26,7 +26,6 @@ import {
   Radio,
   Type,
   Sparkles,
-  Settings,
   Sliders,
   CheckCircle2,
   AlertCircle,
@@ -39,7 +38,6 @@ import {
   Power,
   Volume2,
   UploadCloud,
-  Menu,
   ChevronDown,
   Building2,
   Coins,
@@ -66,7 +64,10 @@ import { CurrencyPriceCalculator } from './CurrencyPriceCalculator';
 import { SystemUpdateTab } from './SystemUpdateTab';
 import { NetworkSettingsTab } from './NetworkSettingsTab';
 import { ClientActivationBanner } from './ClientActivationBanner';
+import { CommercialAdsTab } from './CommercialAdsTab';
+import { CommercialAdItem } from '../types';
 import { getEnglishName, getArabicName, getUnitSubtitle } from '../utils/currencyNames';
+import { SettingsHubView, SettingsHubDestination } from './SettingsHubView';
 
 interface ControlPanelProps {
   usdData: UsdRateData;
@@ -84,7 +85,7 @@ interface ControlPanelProps {
       historyLogs?: PriceHistoryLog[];
       users?: AppUser[];
     }
-  ) => void;
+  ) => Promise<any> | void;
   onResetDefaults: () => void;
   addHistoryLog: (title: string, detail: string) => void;
   onBackToDisplay: () => void;
@@ -99,6 +100,8 @@ interface ControlPanelProps {
   setThemeMode?: React.Dispatch<React.SetStateAction<ThemeMode>>;
   activeBranch?: string;
   onSwitchBranch?: (slug: string) => void;
+  onPreviewAd?: (ad: CommercialAdItem) => void;
+  onDirtyStateChange?: (isDirty: boolean) => void;
 }
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
@@ -123,11 +126,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   setThemeMode,
   activeBranch,
   onSwitchBranch,
+  onPreviewAd,
+  onDirtyStateChange,
 }) => {
   const [localUsd, setLocalUsd] = useState<UsdRateData>(usdData);
   const [localCurrencies, setLocalCurrencies] = useState<CurrencyItem[]>(currencies);
   const [localShop, setLocalShop] = useState<ShopInfo>(shopInfo);
-  const [activeTab, setActiveTab] = useState<'currencies' | 'usd' | 'typography' | 'shop' | 'logs' | 'users' | 'system-update' | 'network'>('currencies');
+  const [activeTab, setActiveTab] = useState<'settings' | 'currencies' | 'usd' | 'typography' | 'shop' | 'logs' | 'users' | 'system-update' | 'network' | 'ads'>('settings');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
@@ -140,6 +145,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const [activeCalcCurrencyId, setActiveCalcCurrencyId] = useState<string | null>(null);
   const [calcTargetField, setCalcTargetField] = useState<'buy' | 'sell' | 'both'>('both');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [networkSaveTick, setNetworkSaveTick] = useState<number>(0);
   const [displayCopied, setDisplayCopied] = useState<boolean>(false);
   const [lastSavedNotice, setLastSavedNotice] = useState<string | null>(null);
   const [selectedChimeStyle, setSelectedChimeStyle] = useState<AirportChimeStyle>(() => getAirportChimeStyle());
@@ -147,6 +153,48 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const deviceInfo = useDeviceDetector();
 
   const isLocallyModifiedRef = useRef<boolean>(false);
+  const localEditSeqRef = useRef<number>(0);
+  const activeSaveRequestsRef = useRef<number>(0);
+
+  const markLocalModified = (markUnsaved: boolean = true) => {
+    localEditSeqRef.current += 1;
+    isLocallyModifiedRef.current = true;
+    onDirtyStateChange?.(true);
+    if (markUnsaved) {
+      setHasUnsavedChanges(true);
+    }
+    return localEditSeqRef.current;
+  };
+
+  const clearLocalModified = (expectedSeq?: number) => {
+    if (expectedSeq !== undefined && localEditSeqRef.current !== expectedSeq) {
+      // User made newer edits while the save was in flight — keep dirty lock active
+      setHasUnsavedChanges(true);
+      onDirtyStateChange?.(true);
+      return false;
+    }
+    isLocallyModifiedRef.current = false;
+    setHasUnsavedChanges(false);
+    onDirtyStateChange?.(false);
+    setNetworkSaveTick((prev) => prev + 1);
+    return true;
+  };
+
+  // Live ref mirrors prevent stale closures when saving immediately after state updates
+  const localUsdRef = useRef<UsdRateData>(localUsd);
+  const localCurrenciesRef = useRef<CurrencyItem[]>(localCurrencies);
+  const localShopRef = useRef<ShopInfo>(localShop);
+  const usersRef = useRef<AppUser[]>(users);
+  const historyLogsRef = useRef<PriceHistoryLog[]>(historyLogs);
+
+  useEffect(() => { localUsdRef.current = localUsd; }, [localUsd]);
+  useEffect(() => { localCurrenciesRef.current = localCurrencies; }, [localCurrencies]);
+  useEffect(() => { localShopRef.current = localShop; }, [localShop]);
+  useEffect(() => { usersRef.current = users; }, [users]);
+  useEffect(() => { historyLogsRef.current = historyLogs; }, [historyLogs]);
+  useEffect(() => {
+    return () => { onDirtyStateChange?.(false); };
+  }, [onDirtyStateChange]);
 
   // Multi-branch state and management
   const [branchesList, setBranchesList] = useState<Array<{ name: string; slug: string }>>([
@@ -164,14 +212,24 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       setActiveBranchSlug(activeBranch);
       isLocallyModifiedRef.current = false;
       setHasUnsavedChanges(false);
+      onDirtyStateChange?.(false);
+      setPriceDrafts({});
+      localUsdRef.current = usdData;
+      localCurrenciesRef.current = currencies;
+      localShopRef.current = shopInfo;
       setLocalUsd(usdData);
       setLocalCurrencies(currencies);
       setLocalShop(shopInfo);
     }
-  }, [activeBranch, usdData, currencies, shopInfo]);
+  }, [activeBranch, usdData, currencies, shopInfo, onDirtyStateChange]);
   const [isBranchDropdownOpen, setIsBranchDropdownOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+
+  const handleSelectTab = (
+    tab: 'settings' | 'currencies' | 'usd' | 'typography' | 'shop' | 'logs' | 'users' | 'system-update' | 'network' | 'ads'
+  ) => {
+    setActiveTab(tab);
+  };
   const [isBranchManagerModalOpen, setIsBranchManagerModalOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
   const [newBranchSlug, setNewBranchSlug] = useState('');
@@ -223,11 +281,25 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     setActiveBranchSlug(cleanSlug);
     setIsBranchDropdownOpen(false);
     isLocallyModifiedRef.current = false;
+    setHasUnsavedChanges(false);
+    onDirtyStateChange?.(false);
+    setPriceDrafts({});
     window.dispatchEvent(new CustomEvent('ataa-branch-change', { detail: { branch: cleanSlug } }));
     if (onSwitchBranch) {
       onSwitchBranch(cleanSlug);
     } else {
       window.location.reload();
+    }
+  };
+
+  const handleOpenDisplayScreen = () => {
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const branchSlug = activeBranchSlug || activeBranch || 'main';
+      const screenUrl = `${origin}/display?branch=${encodeURIComponent(branchSlug)}`;
+      window.open(screenUrl, '_blank');
+    } catch {
+      onBackToDisplay();
     }
   };
 
@@ -309,25 +381,33 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   const handleApplySettingsToAllCompanies = async () => {
     if (isApplyingToAll) return;
     setIsApplyingToAll(true);
+    const snapshotShop = localShopRef.current;
+    const snapshotUsd = localUsdRef.current;
+    const snapshotCurrencies = localCurrenciesRef.current;
+    const snapshotUsers = usersRef.current;
+    const snapshotLogs = historyLogsRef.current || [];
+    isLocallyModifiedRef.current = true;
     try {
       // 1. Immediately persist current local shopInfo to the active branch
-      setShopInfo(localShop);
-      setHasUnsavedChanges(false);
-      isLocallyModifiedRef.current = false;
-
-      await onSaveSuccess('جاري تعميم الإعدادات على جميع الشركات...', {
-        usdData: localUsd,
-        currencies: localCurrencies,
-        shopInfo: localShop,
-        historyLogs: historyLogs || []
+      const saved = await onSaveSuccess('جاري تعميم الإعدادات على جميع الشركات...', {
+        usdData: snapshotUsd,
+        currencies: snapshotCurrencies,
+        shopInfo: snapshotShop,
+        historyLogs: snapshotLogs,
+        users: snapshotUsers,
       });
 
+      if (saved !== false) {
+        isLocallyModifiedRef.current = false;
+        setHasUnsavedChanges(false);
+      }
+
       // 2. Call central server to propagate typography, theme, row spacing, and appearance to all branches
-      const res = await applySettingsToAllBranches(localShop);
+      const res = await applySettingsToAllBranches(snapshotShop);
       if (res.success) {
         addHistoryLog(
           'تعميم الإعدادات على كل الشركات',
-          `تم تطبيق إعدادات الخط (${localShop.fontFamily || 'cairo'}) وتباعد الأسطر (${localShop.tableRowHeightPx || 42}px) والمظهر على جميع الشركات والفروع بنجاح`
+          `تم تطبيق إعدادات الخط (${snapshotShop.fontFamily || 'cairo'}) وتباعد الأسطر (${snapshotShop.tableRowHeightPx || 42}px) والمظهر على جميع الشركات والفروع بنجاح`
         );
         showSavedFeedback('تم تطبيق جميع إعدادات الخط والمظهر وتباعد الأسطر على كل الشركات بنجاح ✅');
       } else {
@@ -344,6 +424,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   // Sync from props only when parent updates from remote server and user isn't editing
   useEffect(() => {
     if (!isLocallyModifiedRef.current) {
+      localUsdRef.current = usdData;
+      localCurrenciesRef.current = currencies;
+      localShopRef.current = shopInfo;
       setLocalUsd(usdData);
       setLocalCurrencies(currencies);
       setLocalShop(shopInfo);
@@ -351,7 +434,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   }, [usdData, currencies, shopInfo]);
 
   // Permission Verification for Tabs
-  const canAccess = (tab: 'currencies' | 'usd' | 'typography' | 'shop' | 'logs' | 'users' | 'system-update' | 'network'): boolean => {
+  const canAccess = (tab: 'settings' | 'currencies' | 'usd' | 'typography' | 'shop' | 'logs' | 'users' | 'system-update' | 'network' | 'ads'): boolean => {
+    if (tab === 'settings') return true;
     if (!currentUser) return true;
     if (currentUser.role === 'admin') return true;
     switch (tab) {
@@ -360,6 +444,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       case 'currencies':
         return !!currentUser.permissions?.canEditCurrencies;
       case 'shop':
+      case 'ads':
         return !!currentUser.permissions?.canEditShopInfo;
       case 'typography':
         return !!currentUser.permissions?.canEditTypography;
@@ -378,11 +463,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   // Ensure activeTab is accessible to the logged-in user
   useEffect(() => {
     if (currentUser && !canAccess(activeTab)) {
-      const tabOrder: ('usd' | 'currencies' | 'shop' | 'typography' | 'logs' | 'users' | 'system-update' | 'network')[] = [
+      const tabOrder: ('settings' | 'usd' | 'currencies' | 'shop' | 'typography' | 'ads' | 'logs' | 'users' | 'system-update' | 'network')[] = [
+        'settings',
         'usd',
         'currencies',
         'shop',
         'typography',
+        'ads',
         'logs',
         'users',
         'system-update',
@@ -395,11 +482,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     }
   }, [currentUser, activeTab]);
 
-  const currentAdminUrl = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+  const currentAdminUrl = typeof window !== 'undefined' ? `${window.location.origin}/admin` : '';
   const getBranchDisplayUrl = (slug?: string) => {
     if (typeof window === 'undefined') return '';
     const targetSlug = slug || activeBranchSlug || 'main';
-    return `${window.location.origin}${window.location.pathname}?display=true&branch=${encodeURIComponent(targetSlug)}#display`;
+    return `${window.location.origin}/display?branch=${encodeURIComponent(targetSlug)}`;
   };
   const currentDisplayUrl = getBranchDisplayUrl(activeBranchSlug);
 
@@ -417,127 +504,257 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     setTimeout(() => setLastSavedNotice(null), 3500);
   };
 
-  const handleSaveAll = async (customMsg?: string) => {
-    if (isSaving) return;
-    setIsSaving(true);
+  // Update shop draft locally without closing the modification lock
+  const updateShopDraft = (patch: Partial<ShopInfo>, markUnsaved: boolean = true) => {
+    const nextShop: ShopInfo = { ...localShopRef.current, ...patch };
+    localShopRef.current = nextShop;
+    markLocalModified(markUnsaved);
+    setLocalShop(nextShop);
+    setShopInfo(nextShop);
+    return nextShop;
+  };
 
-    // 1. Immediately update parent states
-    setUsdData(localUsd);
-    setCurrencies(localCurrencies);
-    setShopInfo(localShop);
+  // Persist a shop setting immediately, keeping isLocallyModifiedRef true until server save settles
+  const saveInstantShopPatch = async (
+    patch: Partial<ShopInfo>,
+    toastMsg: string,
+    feedbackMsg?: string
+  ): Promise<boolean> => {
+    const nextShop: ShopInfo = { ...localShopRef.current, ...patch };
+    localShopRef.current = nextShop;
+    const saveSeq = markLocalModified(false);
+    setLocalShop(nextShop);
+    try {
+      const result = await onSaveSuccess(toastMsg, {
+        usdData: localUsdRef.current,
+        currencies: localCurrenciesRef.current,
+        shopInfo: nextShop,
+        historyLogs: historyLogsRef.current || [],
+        users: usersRef.current,
+      });
+      if (result !== false) {
+        clearLocalModified(saveSeq);
+        showSavedFeedback(feedbackMsg || toastMsg);
+        return true;
+      }
+      setHasUnsavedChanges(true);
+      onDirtyStateChange?.(true);
+      showSavedFeedback('تعذر حفظ التعديل على السيرفر المركزي ❌');
+      return false;
+    } catch (err) {
+      console.error('Instant shop save failed:', err);
+      setHasUnsavedChanges(true);
+      onDirtyStateChange?.(true);
+      showSavedFeedback('تعذر حفظ التعديل على السيرفر المركزي ❌');
+      return false;
+    }
+  };
+
+  const handleSaveAll = async (
+    customMsg?: string,
+    shopOverride?: ShopInfo,
+    usersOverride?: AppUser[]
+  ): Promise<boolean> => {
+    activeSaveRequestsRef.current += 1;
+    setIsSaving(true);
+    const saveSeq = markLocalModified(false);
+
+    const currentUsd = localUsdRef.current;
+    const currentCurrencies = localCurrenciesRef.current;
+    const currentUsers = usersOverride || usersRef.current;
+
+    let targetShop = shopOverride ? { ...localShopRef.current, ...shopOverride } : localShopRef.current;
+    if (!shopOverride && activeTab === 'ads' && targetShop.adsConfig) {
+      targetShop = {
+        ...targetShop,
+        adsConfig: {
+          ...targetShop.adsConfig,
+          adsUpdatedAt: Date.now(),
+        },
+      };
+    }
+
+    const bRate = (currentUsd.buy100 || 0) / 100;
+    const sRate = (currentUsd.sell100 || 0) / 100;
+
+    const synchronizedCurrencies = currentCurrencies.map((c) => {
+      if (c.priceCalculationMode !== 'manual_iqd') {
+        const bUsd = (c.buyPriceUsd !== undefined && c.buyPriceUsd > 0)
+          ? c.buyPriceUsd
+          : (bRate > 0 && c.buyPrice
+              ? ((c.buyPrice / bRate) >= 1 ? Number((c.buyPrice / bRate).toFixed(4)) : Number((c.buyPrice / bRate).toFixed(12)))
+              : 0);
+        const sUsd = (c.sellPriceUsd !== undefined && c.sellPriceUsd > 0)
+          ? c.sellPriceUsd
+          : (sRate > 0 && c.sellPrice
+              ? ((c.sellPrice / sRate) >= 1 ? Number((c.sellPrice / sRate).toFixed(4)) : Number((c.sellPrice / sRate).toFixed(12)))
+              : 0);
+
+        const calculatedBuyIqd = (bUsd > 0 && bRate > 0)
+          ? (bUsd >= 1 ? Math.round(bUsd * bRate) : Number((bUsd * bRate).toFixed(12)))
+          : c.buyPrice;
+        const calculatedSellIqd = (sUsd > 0 && sRate > 0)
+          ? (sUsd >= 1 ? Math.round(sUsd * sRate) : Number((sUsd * sRate).toFixed(12)))
+          : c.sellPrice;
+
+        return {
+          ...c,
+          buyPriceUsd: bUsd,
+          sellPriceUsd: sUsd,
+          buyPrice: calculatedBuyIqd,
+          sellPrice: calculatedSellIqd,
+        };
+      }
+      return c;
+    });
+
+    // Update local refs/drafts immediately while App.tsx handles single optimistic batch
+    localCurrenciesRef.current = synchronizedCurrencies;
+    localShopRef.current = targetShop;
+    if (usersOverride) {
+      usersRef.current = usersOverride;
+    }
+    setLocalCurrencies(synchronizedCurrencies);
+    setLocalShop(targetShop);
+    setPriceDrafts({});
 
     const logTitle = 'حفظ وتطبيق التغييرات';
-    const logDetail = `تحديث أسعار الدولار (${localUsd.buy100 || 0} / ${localUsd.sell100 || 0}) وإعدادات العملات والشركة`;
+    const logDetail = `تحديث أسعار الدولار (${currentUsd.buy100 || 0} / ${currentUsd.sell100 || 0}) وإعدادات العملات والشركة`;
     const newLog: PriceHistoryLog = {
       id: Date.now().toString(),
       timestamp: getCurrentTimeArabic(),
       title: logTitle,
       detail: logDetail,
     };
-    const updatedLogs = [newLog, ...(historyLogs || []).slice(0, 49)];
+    const updatedLogs = [newLog, ...(historyLogsRef.current || []).slice(0, 49)];
+    historyLogsRef.current = updatedLogs;
 
-    addHistoryLog(logTitle, logDetail);
     const msgText = customMsg || 'تم حفظ وتطبيق التغييرات وتحديث قاعدة البيانات وشاشات العرض بنجاح ✅';
-    
+
     try {
-      await onSaveSuccess(msgText, {
-        usdData: localUsd,
-        currencies: localCurrencies,
-        shopInfo: localShop,
+      const saved = await onSaveSuccess(msgText, {
+        usdData: currentUsd,
+        currencies: synchronizedCurrencies,
+        shopInfo: targetShop,
         historyLogs: updatedLogs,
-        users: users
+        users: currentUsers,
       });
-      isLocallyModifiedRef.current = false;
-      setHasUnsavedChanges(false);
-      showSavedFeedback(msgText);
+      if (saved !== false) {
+        clearLocalModified(saveSeq);
+        showSavedFeedback(msgText);
+        return true;
+      }
+      setHasUnsavedChanges(true);
+      onDirtyStateChange?.(true);
+      showSavedFeedback('تعذر الاتصال بالسيرفر المركزي لحفظ التعديلات ❌');
+      return false;
     } catch (err) {
       console.error('Error in save:', err);
+      setHasUnsavedChanges(true);
+      onDirtyStateChange?.(true);
       showSavedFeedback('تعذر الاتصال بالسيرفر المركزي لحفظ التعديلات ❌');
+      return false;
     } finally {
-      setIsSaving(false);
+      activeSaveRequestsRef.current = Math.max(0, activeSaveRequestsRef.current - 1);
+      if (activeSaveRequestsRef.current === 0) {
+        setIsSaving(false);
+      }
     }
   };
 
-  const handleCurrencyChange = (id: string, field: keyof CurrencyItem, value: any) => {
-    const updated = localCurrencies.map((c) => (c.id === id ? { ...c, [field]: value } : c));
+  const handleCurrencyChange = async (id: string, field: keyof CurrencyItem, value: any) => {
+    const currentList = localCurrenciesRef.current;
+    const updated = currentList.map((c) => (c.id === id ? { ...c, [field]: value } : c));
+    localCurrenciesRef.current = updated;
+    const saveSeq = markLocalModified(field !== 'enabled');
     setLocalCurrencies(updated);
     if (field === 'enabled') {
-      const target = localCurrencies.find((c) => c.id === id);
+      const target = currentList.find((c) => c.id === id);
       const stateText = value ? 'تفعيل' : 'إخفاء';
       addHistoryLog('تغيير حالة ظهور العملة', `${stateText} عملة ${target?.nameAr || ''}`);
-      setCurrencies(updated);
-      onSaveSuccess(`تم ${stateText} عملة ${target?.nameAr || ''} وحفظ التغييرات بنجاح!`, {
-        usdData: localUsd,
+      const saved = await onSaveSuccess(`تم ${stateText} عملة ${target?.nameAr || ''} وحفظ التغييرات بنجاح!`, {
+        usdData: localUsdRef.current,
         currencies: updated,
-        shopInfo: localShop,
-        historyLogs: historyLogs || []
+        shopInfo: localShopRef.current,
+        historyLogs: historyLogsRef.current || [],
+        users: usersRef.current,
       });
-      setHasUnsavedChanges(false);
-      isLocallyModifiedRef.current = false;
-    } else {
-      setHasUnsavedChanges(true);
-      isLocallyModifiedRef.current = true;
+      if (saved !== false) {
+        clearLocalModified(saveSeq);
+      }
     }
   };
 
   const handleShopFieldChange = (field: keyof ShopInfo, value: any) => {
-    const updated = { ...localShop, [field]: value };
-    setLocalShop(updated);
-    setShopInfo(updated);
-    setHasUnsavedChanges(true);
-    isLocallyModifiedRef.current = true;
+    updateShopDraft({ [field]: value }, true);
   };
 
-  const handleAddNewCurrency = (newCurrency: CurrencyItem) => {
-    const updated = [newCurrency, ...localCurrencies];
+  const handleAddNewCurrency = async (newCurrency: CurrencyItem) => {
+    const updated = [newCurrency, ...localCurrenciesRef.current];
+    localCurrenciesRef.current = updated;
+    const saveSeq = markLocalModified(false);
     setLocalCurrencies(updated);
-    setCurrencies(updated);
+    setPriceDrafts({});
     addHistoryLog('إضافة عملة جديدة', `تمت إضافة ${newCurrency.nameAr} (${newCurrency.code})`);
-    onSaveSuccess(`تمت إضافة عملة ${newCurrency.nameAr} وبثها لشاشة العرض بنجاح!`, {
-      usdData: localUsd,
+    const saved = await onSaveSuccess(`تمت إضافة عملة ${newCurrency.nameAr} وبثها لشاشة العرض بنجاح!`, {
+      usdData: localUsdRef.current,
       currencies: updated,
-      shopInfo: localShop,
-      historyLogs: historyLogs || []
+      shopInfo: localShopRef.current,
+      historyLogs: historyLogsRef.current || [],
+      users: usersRef.current,
     });
-    setHasUnsavedChanges(false);
-  };
-
-  const handleDeleteCurrency = (id: string) => {
-    const target = localCurrencies.find((c) => c.id === id);
-    const updated = localCurrencies.filter((c) => c.id !== id);
-    setLocalCurrencies(updated);
-    setCurrencies(updated);
-    setDeleteConfirmId(null);
-    if (target) {
-      addHistoryLog('حذف عملة', `تم حذف عملة ${target.nameAr} (${target.code})`);
-      onSaveSuccess(`تم حذف عملة ${target.nameAr} من شاشة العرض بنجاح`, {
-        usdData: localUsd,
-        currencies: updated,
-        shopInfo: localShop,
-        historyLogs: historyLogs || []
-      });
-      setHasUnsavedChanges(false);
-      showSavedFeedback(`تم حذف ${target.nameAr} وحفظ التغييرات بنجاح`);
+    if (saved !== false) {
+      clearLocalModified(saveSeq);
     }
   };
 
-  const moveCurrency = (index: number, direction: 'up' | 'down') => {
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= localCurrencies.length) return;
+  const handleDeleteCurrency = async (id: string) => {
+    const currentList = localCurrenciesRef.current;
+    const target = currentList.find((c) => c.id === id);
+    const updated = currentList.filter((c) => c.id !== id);
+    localCurrenciesRef.current = updated;
+    const saveSeq = markLocalModified(false);
+    setLocalCurrencies(updated);
+    setDeleteConfirmId(null);
+    setPriceDrafts({});
+    if (target) {
+      addHistoryLog('حذف عملة', `تم حذف عملة ${target.nameAr} (${target.code})`);
+      const saved = await onSaveSuccess(`تم حذف عملة ${target.nameAr} من شاشة العرض بنجاح`, {
+        usdData: localUsdRef.current,
+        currencies: updated,
+        shopInfo: localShopRef.current,
+        historyLogs: historyLogsRef.current || [],
+        users: usersRef.current,
+      });
+      if (saved !== false) {
+        clearLocalModified(saveSeq);
+        showSavedFeedback(`تم حذف ${target.nameAr} وحفظ التغييرات بنجاح`);
+      }
+    }
+  };
 
-    const updated = [...localCurrencies];
+  const moveCurrency = async (index: number, direction: 'up' | 'down') => {
+    const currentList = localCurrenciesRef.current;
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= currentList.length) return;
+
+    const updated = [...currentList];
     const temp = updated[index];
     updated[index] = updated[targetIndex];
     updated[targetIndex] = temp;
+    localCurrenciesRef.current = updated;
+    const saveSeq = markLocalModified(false);
     setLocalCurrencies(updated);
-    setCurrencies(updated);
-    onSaveSuccess('تم تغيير ترتيب العملات وبثه لشاشة العرض بنجاح!', {
-      usdData: localUsd,
+    const saved = await onSaveSuccess('تم تغيير ترتيب العملات وبثه لشاشة العرض بنجاح!', {
+      usdData: localUsdRef.current,
       currencies: updated,
-      shopInfo: localShop,
-      historyLogs: historyLogs || []
+      shopInfo: localShopRef.current,
+      historyLogs: historyLogsRef.current || [],
+      users: usersRef.current,
     });
-    setHasUnsavedChanges(false);
+    if (saved !== false) {
+      clearLocalModified(saveSeq);
+    }
   };
 
   const usdBuySingle = (localUsd.buy100 || 154000) / 100;
@@ -558,16 +775,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   });
 
   // When user edits USD Price ($ USD):
-  const handleCurrencyUsdChange = (id: string, field: 'buyPriceUsd' | 'sellPriceUsd', usdValue: number, saveInstantly: boolean = false) => {
-    setHasUnsavedChanges(true);
-    isLocallyModifiedRef.current = true;
-    const updated = localCurrencies.map((c) => {
+  const handleCurrencyUsdChange = (id: string, field: 'buyPriceUsd' | 'sellPriceUsd', usdValue: number) => {
+    markLocalModified(true);
+    const currentUsd = localUsdRef.current;
+    const bSingle = (currentUsd.buy100 || 154000) / 100;
+    const sSingle = (currentUsd.sell100 || 154500) / 100;
+
+    const updated = localCurrenciesRef.current.map((c) => {
       if (c.id !== id) return c;
-      const bUsd = field === 'buyPriceUsd' ? usdValue : (c.buyPriceUsd ?? (usdBuySingle > 0 ? (c.buyPrice >= 1 ? Number((c.buyPrice / usdBuySingle).toFixed(2)) : Number((c.buyPrice / usdBuySingle).toFixed(12))) : 0));
-      const sUsd = field === 'sellPriceUsd' ? usdValue : (c.sellPriceUsd ?? (usdSellSingle > 0 ? (c.sellPrice >= 1 ? Number((c.sellPrice / usdSellSingle).toFixed(2)) : Number((c.sellPrice / usdSellSingle).toFixed(12))) : 0));
-      
-      const newBuyIqd = bUsd >= 1 ? Math.round(bUsd * usdBuySingle) : Number((bUsd * usdBuySingle).toFixed(12));
-      const newSellIqd = sUsd >= 1 ? Math.round(sUsd * usdSellSingle) : Number((sUsd * usdSellSingle).toFixed(12));
+      const bUsd = field === 'buyPriceUsd' ? usdValue : (c.buyPriceUsd ?? (bSingle > 0 ? (c.buyPrice >= 1 ? Number((c.buyPrice / bSingle).toFixed(4)) : Number((c.buyPrice / bSingle).toFixed(12))) : 0));
+      const sUsd = field === 'sellPriceUsd' ? usdValue : (c.sellPriceUsd ?? (sSingle > 0 ? (c.sellPrice >= 1 ? Number((c.sellPrice / sSingle).toFixed(4)) : Number((c.sellPrice / sSingle).toFixed(12))) : 0));
+
+      const newBuyIqd = bUsd >= 1 ? Math.round(bUsd * bSingle) : Number((bUsd * bSingle).toFixed(12));
+      const newSellIqd = sUsd >= 1 ? Math.round(sUsd * sSingle) : Number((sUsd * sSingle).toFixed(12));
 
       return {
         ...c,
@@ -577,30 +797,30 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         priceCalculationMode: 'usd_rate' as const,
       };
     });
+    localCurrenciesRef.current = updated;
     setLocalCurrencies(updated);
-
-    setHasUnsavedChanges(true);
-    isLocallyModifiedRef.current = true;
   };
 
   // Recalculate all currencies based on the USD exchange rate
-  const recalculateAllFromUsd = (customBuy100?: number, customSell100?: number) => {
-    const bRate = (customBuy100 ?? localUsd.buy100) / 100;
-    const sRate = (customSell100 ?? localUsd.sell100) / 100;
+  const recalculateAllFromUsd = async (customBuy100?: number, customSell100?: number) => {
+    const currentUsd = localUsdRef.current;
+    const bRate = (customBuy100 ?? currentUsd.buy100) / 100;
+    const sRate = (customSell100 ?? currentUsd.sell100) / 100;
 
-    const updated = localCurrencies.map((c) => {
+    const saveSeq = markLocalModified(false);
+    const updated = localCurrenciesRef.current.map((c) => {
       let bUsd = c.buyPriceUsd;
       let sUsd = c.sellPriceUsd;
 
       if (bUsd === undefined || bUsd === 0) {
-        bUsd = bRate > 0 ? Number((c.buyPrice / bRate).toFixed(2)) : 0;
+        bUsd = bRate > 0 ? ((c.buyPrice / bRate) >= 1 ? Number((c.buyPrice / bRate).toFixed(4)) : Number((c.buyPrice / bRate).toFixed(12))) : 0;
       }
       if (sUsd === undefined || sUsd === 0) {
-        sUsd = sRate > 0 ? Number((c.sellPrice / sRate).toFixed(2)) : 0;
+        sUsd = sRate > 0 ? ((c.sellPrice / sRate) >= 1 ? Number((c.sellPrice / sRate).toFixed(4)) : Number((c.sellPrice / sRate).toFixed(12))) : 0;
       }
 
-      const calculatedBuyIqd = Math.round(bUsd * bRate);
-      const calculatedSellIqd = Math.round(sUsd * sRate);
+      const calculatedBuyIqd = bUsd >= 1 ? Math.round(bUsd * bRate) : Number((bUsd * bRate).toFixed(12));
+      const calculatedSellIqd = sUsd >= 1 ? Math.round(sUsd * sRate) : Number((sUsd * sRate).toFixed(12));
 
       return {
         ...c,
@@ -612,15 +832,20 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       };
     });
 
+    localCurrenciesRef.current = updated;
     setLocalCurrencies(updated);
-    setHasUnsavedChanges(true);
-    addHistoryLog('إعادة احتساب الأسعار بالدولار', `تمت مطابقة أسعار العملات مع سعر الدولار (${localUsd.buy100} / ${localUsd.sell100})`);
-    onSaveSuccess('تمت إعادة احتساب كافة أسعار العملات بالدينار بحسب سعر الدولار وبثها لشاشة العرض بنجاح!', {
-      usdData: localUsd,
+    setPriceDrafts({});
+    addHistoryLog('إعادة احتساب الأسعار بالدولار', `تمت مطابقة أسعار العملات مع سعر الدولار (${currentUsd.buy100} / ${currentUsd.sell100})`);
+    const saved = await onSaveSuccess('تمت إعادة احتساب كافة أسعار العملات بالدينار بحسب سعر الدولار وبثها لشاشة العرض بنجاح!', {
+      usdData: currentUsd,
       currencies: updated,
-      shopInfo: localShop,
-      historyLogs: historyLogs || []
+      shopInfo: localShopRef.current,
+      historyLogs: historyLogsRef.current || [],
+      users: usersRef.current,
     });
+    if (saved !== false) {
+      clearLocalModified(saveSeq);
+    }
   };
 
   // Clear / Empty all rates and data for testing
@@ -640,10 +865,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     const emptyCurrencies: CurrencyItem[] = [];
     const emptyLogs: PriceHistoryLog[] = [];
 
+    isLocallyModifiedRef.current = true;
+    localUsdRef.current = emptyUsd;
+    localCurrenciesRef.current = emptyCurrencies;
     setLocalUsd(emptyUsd);
     setLocalCurrencies(emptyCurrencies);
-    setUsdData(emptyUsd);
-    setCurrencies(emptyCurrencies);
+    setPriceDrafts({});
 
     try {
       await fetch('/api/clear', { method: 'POST' });
@@ -652,13 +879,17 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     }
 
     try {
-      await onSaveSuccess('تم تفريغ كافة البيانات والأسعار بنجاح للاختبار ✅', {
+      const saved = await onSaveSuccess('تم تفريغ كافة البيانات والأسعار بنجاح للاختبار ✅', {
         usdData: emptyUsd,
         currencies: emptyCurrencies,
-        shopInfo: localShop,
+        shopInfo: localShopRef.current,
         historyLogs: emptyLogs,
-        users: users
+        users: usersRef.current,
       });
+      if (saved !== false) {
+        isLocallyModifiedRef.current = false;
+        setHasUnsavedChanges(false);
+      }
     } catch (e) {
       console.error(e);
     }
@@ -675,11 +906,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (data && data.state) {
+          isLocallyModifiedRef.current = false;
+          setHasUnsavedChanges(false);
+          setPriceDrafts({});
           if (data.state.usdData) {
+            localUsdRef.current = data.state.usdData;
             setLocalUsd(data.state.usdData);
             setUsdData(data.state.usdData);
           }
           if (Array.isArray(data.state.currencies)) {
+            localCurrenciesRef.current = data.state.currencies;
             setLocalCurrencies(data.state.currencies);
             setCurrencies(data.state.currencies);
           }
@@ -693,37 +929,49 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   };
 
   return (
-    <div className="w-full h-screen max-h-screen overflow-hidden bg-[#f8fafc] flex flex-col dir-rtl text-slate-800 font-fam-cairo">
+    <div className="w-full h-full max-h-full overflow-hidden bg-[#f8fafc] flex flex-col dir-rtl text-slate-800 font-fam-cairo">
       
       {/* 1. TOP HEADER - EXACT DESIGN FROM USER IMAGE (FIXED AT TOP) */}
-      <header className="sticky top-0 z-40 bg-[#007a55] h-16 px-4 sm:px-6 flex items-center justify-between shadow-md shrink-0 select-none">
+      <header className="sticky top-0 z-40 bg-[#007a55] h-16 px-3 sm:px-6 flex items-center justify-between gap-2 shadow-md shrink-0 select-none">
         
-        {/* Right side (RTL start): Hamburger button + Title + Subtitle */}
-        <div className="flex items-center gap-3.5 sm:gap-4">
-          <button
-            type="button"
-            onClick={() => setIsSidebarOpen(prev => !prev)}
-            title="تبديل القائمة الجانبية"
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-white hover:bg-white/10 transition active:scale-95 cursor-pointer shrink-0"
-          >
-            <Menu className="w-6 h-6 text-white" />
-          </button>
+        {/* Right side (RTL start): Back Button (inside sub-pages) + Title + Subtitle */}
+        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+          {activeTab !== 'settings' && (
+            <button
+              type="button"
+              onClick={() => handleSelectTab('settings')}
+              title="الرجوع إلى القائمة الرئيسية"
+              className="h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center gap-1.5 text-white text-xs font-black transition active:scale-95 cursor-pointer shrink-0"
+            >
+              <ArrowRight className="w-4 h-4 text-white" />
+              <span className="hidden sm:inline">رجوع</span>
+            </button>
+          )}
 
-          <div className="flex flex-col text-right">
-            <h1 className="text-base sm:text-lg font-bold text-white leading-tight">
+          <div className="flex flex-col text-right min-w-0">
+            <h1 className="text-sm sm:text-lg font-bold text-white leading-tight truncate">
               لوحة التحكم
             </h1>
-            <span className="text-[11px] sm:text-xs text-[#a7f3d0] font-normal leading-tight mt-0.5">
+            <span className="hidden sm:block text-xs text-[#a7f3d0] font-normal leading-tight mt-0.5 truncate">
               إدارة شاملة وسهلة لعملك
             </span>
           </div>
         </div>
 
-        {/* Left side (RTL end): Company Switcher Dropdown + User Profile */}
-        <div className="flex items-center gap-2.5 sm:gap-4">
-          
+        {/* Left side (RTL end): Display Screen shortcut + Company Badge + User Profile */}
+        <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleOpenDisplayScreen}
+            title={`معاينة شاشة العرض بث المباشر لـ (${activeBranchName})`}
+            className="hidden sm:flex bg-white/12 hover:bg-white/22 text-white border border-white/20 rounded-xl px-3 py-2 items-center gap-2 text-xs font-black transition active:scale-95 cursor-pointer shadow-2xs"
+          >
+            <Tv className="w-4 h-4 text-[#a7f3d0]" />
+            <span>شاشة العرض</span>
+          </button>
+
           {/* Company Name Badge (اسم الشركة فقط - نص عادي وليس زر) */}
-          <div className="bg-white/10 text-white border border-white/20 rounded-2xl px-3 sm:px-4 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-2.5 select-none shadow-2xs">
+          <div className="hidden md:flex bg-white/10 text-white border border-white/20 rounded-2xl px-3 sm:px-4 py-1.5 sm:py-2 items-center gap-2 sm:gap-2.5 select-none shadow-2xs">
             <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center text-white shrink-0 shadow-2xs">
               <Building2 className="w-4.5 h-4.5 text-[#a7f3d0]" />
             </div>
@@ -739,11 +987,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           </div>
 
           {/* Vertical subtle divider */}
-          <div className="w-px h-7 bg-white/20 hidden sm:block"></div>
+          <div className="w-px h-7 bg-white/20 hidden md:block"></div>
 
           {/* User Profile Info & Avatar */}
-          <div className="flex items-center gap-2.5 sm:gap-3 relative" ref={userMenuRef}>
-            <div className="flex flex-col text-right">
+          <div className="flex items-center gap-2 sm:gap-3 relative" ref={userMenuRef}>
+            <div className="hidden sm:flex flex-col text-right">
               <span className="text-xs sm:text-sm font-bold text-white leading-tight">
                 {currentUser?.fullName || 'مصطفى العباوي'}
               </span>
@@ -756,14 +1004,14 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               type="button"
               onClick={() => setIsUserMenuOpen(prev => !prev)}
               title="الملف الشخصي والخيارات"
-              className="w-10 h-10 rounded-full bg-white text-[#007a55] flex items-center justify-center shadow-xs cursor-pointer hover:ring-2 hover:ring-white/40 transition shrink-0"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-[#007a55] flex items-center justify-center shadow-xs cursor-pointer hover:ring-2 hover:ring-white/40 transition shrink-0"
             >
               <User className="w-5 h-5 text-[#007a55]" />
             </button>
 
             {/* User Menu Dropdown */}
             {isUserMenuOpen && (
-              <div className="absolute left-0 top-12 mt-1 w-52 bg-white rounded-2xl shadow-xl border border-slate-100 py-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-right">
+              <div className="absolute left-0 top-12 mt-1 w-56 bg-white rounded-2xl shadow-xl border border-slate-100 py-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-right">
                 <div className="px-3.5 py-2 border-b border-slate-100">
                   <div className="font-bold text-xs text-slate-800">
                     {currentUser?.fullName || 'مصطفى العباوي'}
@@ -785,6 +1033,34 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     <Tv className="w-4 h-4 text-emerald-600" />
                     <span>الرجوع لشاشة العرض (TV)</span>
                   </button>
+
+                  {onOpenCalculator && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUserMenuOpen(false);
+                        onOpenCalculator();
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs text-slate-700 hover:bg-slate-50 transition cursor-pointer text-right"
+                    >
+                      <Calculator className="w-4 h-4 text-emerald-600" />
+                      <span>حاسبة العملات السريعة</span>
+                    </button>
+                  )}
+
+                  {onOpenPoster && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsUserMenuOpen(false);
+                        onOpenPoster();
+                      }}
+                      className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs text-slate-700 hover:bg-slate-50 transition cursor-pointer text-right"
+                    >
+                      <Share2 className="w-4 h-4 text-sky-600" />
+                      <span>نشر وطباعة النشرة</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -819,362 +1095,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         </div>
       </header>
 
-      {/* 2. DUAL RIGHT SIDEBAR & WORKSPACE BODY */}
-      <div className="flex-1 flex flex-row h-[calc(100vh-64px)] max-h-[calc(100vh-64px)] overflow-hidden">
-        
-        {/* GREEN VERTICAL ICON STRIP (Rightmost - FIXED ON RIGHT) */}
-        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-12 sm:w-14 bg-[#004d2e] shrink-0 text-white flex-col items-center py-4 gap-4 shadow-sm z-20 select-none h-full overflow-y-auto no-scrollbar`}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('currencies')}
-            title="أسعار العملات"
-            className={`w-9 h-9 rounded-lg flex items-center justify-center transition ${
-              activeTab === 'currencies' ? 'bg-white/20 text-white shadow-inner' : 'text-emerald-200/80 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Globe className="w-5 h-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('usd')}
-            title="سعر صرف الدولار"
-            className={`w-9 h-9 rounded-lg flex items-center justify-center transition ${
-              activeTab === 'usd' ? 'bg-white/20 text-white shadow-inner' : 'text-emerald-200/80 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <DollarSign className="w-5 h-5" />
-          </button>
-
-          {canAccess('users') && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              title="المستخدمين والصلاحيات"
-              className={`w-9 h-9 rounded-lg flex items-center justify-center transition ${
-                activeTab === 'users' ? 'bg-white/20 text-white shadow-inner' : 'text-emerald-200/80 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <Users className="w-5 h-5" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onBackToDisplay()}
-            title="معاينة شاشة العرض المباشرة ↗"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-emerald-200/80 hover:bg-white/10 hover:text-white transition cursor-pointer"
-          >
-            <Tv className="w-5 h-5" />
-          </button>
-
-          {canAccess('currencies') && (
-            <button
-              type="button"
-              onClick={() => setIsAddModalOpen(true)}
-              title="إضافة عملة جديدة"
-              className="w-9 h-9 rounded-lg flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 text-white transition shadow-sm"
-            >
-              <Plus className="w-5 h-5" />
-            </button>
-          )}
-        </aside>
-
-        {/* PRICE PROGRAM SIDEBAR MENU (Adjacent column with exact same font and styling - FIXED ON RIGHT) */}
-        <aside className={`${isSidebarOpen ? 'flex' : 'hidden'} w-56 sm:w-64 bg-[#fafafa] border-l border-slate-200 shrink-0 flex-col py-3 overflow-y-auto no-scrollbar select-none h-full`}>
-          <div className="px-3.5 py-1 text-[11px] font-black text-slate-400 uppercase tracking-wider">
-            برنامج أسعار الصرف
-          </div>
-
-          <nav className="flex flex-col space-y-1 px-2 mt-1">
-            {/* 1. Foreign Currencies */}
-            {canAccess('currencies') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('currencies')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'currencies'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Globe className={`w-4 h-4 ${activeTab === 'currencies' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>أسعار العملات الأجنبية</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
-                    activeTab === 'currencies' ? 'bg-[#004d2e]/15 text-[#004d2e]' : 'bg-slate-200/70 text-slate-600'
-                  }`}>
-                    {localCurrencies.length}
-                  </span>
-                  <span className={`text-[10px] transition-transform ${activeTab === 'currencies' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                    ◀
-                  </span>
-                </div>
-              </button>
-            )}
-
-            {/* 2. USD Exchange Rate */}
-            {canAccess('usd') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('usd')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'usd'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <DollarSign className={`w-4 h-4 ${activeTab === 'usd' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>سعر صرف الدولار (USD)</span>
-                </div>
-                <span className={`text-[10px] transition-transform ${activeTab === 'usd' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                  ◀
-                </span>
-              </button>
-            )}
-
-            {/* 3. Company Data and Ticker */}
-            {canAccess('shop') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('shop')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'shop'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Store className={`w-4 h-4 ${activeTab === 'shop' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>بيانات الشركة والشريط</span>
-                </div>
-                <span className={`text-[10px] transition-transform ${activeTab === 'shop' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                  ◀
-                </span>
-              </button>
-            )}
-
-            {/* 4. Font & Visual Customization */}
-            {canAccess('typography') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('typography')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'typography'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Type className={`w-4 h-4 ${activeTab === 'typography' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>تخصيص الخط والمظهر</span>
-                </div>
-                <span className={`text-[10px] transition-transform ${activeTab === 'typography' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                  ◀
-                </span>
-              </button>
-            )}
-
-            {/* 5. Users and Permissions */}
-            {canAccess('users') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('users')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'users'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Users className={`w-4 h-4 ${activeTab === 'users' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>المستخدمين والصلاحيات</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
-                    activeTab === 'users' ? 'bg-[#004d2e]/15 text-[#004d2e]' : 'bg-slate-200/70 text-slate-600'
-                  }`}>
-                    {users.length}
-                  </span>
-                  <span className={`text-[10px] transition-transform ${activeTab === 'users' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                    ◀
-                  </span>
-                </div>
-              </button>
-            )}
-
-            {/* 6. Update & Price Logs */}
-            {canAccess('logs') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('logs')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'logs'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <History className={`w-4 h-4 ${activeTab === 'logs' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>سجل التعديلات</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {historyLogs.length > 0 && (
-                    <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
-                      activeTab === 'logs' ? 'bg-[#004d2e]/15 text-[#004d2e]' : 'bg-slate-200/70 text-slate-600'
-                    }`}>
-                      {historyLogs.length}
-                    </span>
-                  )}
-                  <span className={`text-[10px] transition-transform ${activeTab === 'logs' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                    ◀
-                  </span>
-                </div>
-              </button>
-            )}
-
-            {/* 7. System Software Update (Upload file) */}
-            {canAccess('system-update') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('system-update')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'system-update'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <UploadCloud className={`w-4 h-4 ${activeTab === 'system-update' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>تحديث البرنامج (رفع ملف)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-mono font-black bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
-                    ZIP
-                  </span>
-                  <span className={`text-[10px] transition-transform ${activeTab === 'system-update' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                    ◀
-                  </span>
-                </div>
-              </button>
-            )}
-
-            {/* 8. Network & Online Domain Settings */}
-            {canAccess('network') && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('network')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right ${
-                  activeTab === 'network'
-                    ? 'bg-[#e8ece7] text-[#004d2e] font-black shadow-2xs'
-                    : 'text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Globe className={`w-4 h-4 ${activeTab === 'network' ? 'text-[#004d2e]' : 'text-[#615241]'}`} />
-                  <span>إعدادات الشبكة والدومين</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-mono font-black bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
-                    Online
-                  </span>
-                  <span className={`text-[10px] transition-transform ${activeTab === 'network' ? 'text-[#004d2e] translate-x-0.5 font-black' : 'text-slate-400'}`}>
-                    ◀
-                  </span>
-                </div>
-              </button>
-            )}
-
-            {/* 8. Branches and Companies Management */}
-            <button
-              type="button"
-              onClick={() => setIsBranchManagerModalOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-bold transition text-right text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5">
-                <Building2 className="w-4 h-4 text-[#007a55]" />
-                <span>إدارة الشركات والفروع</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-100 text-[#007a55]">
-                  {branchesList.length}
-                </span>
-                <span className="text-[10px] text-slate-400">◀</span>
-              </div>
-            </button>
-          </nav>
-
-          {/* QUICK TOOLS & SHORTCUTS IN THE SIDEBAR */}
-          <div className="mt-4 pt-3 border-t border-slate-200/80 px-2">
-            <div className="px-1.5 py-1 text-[11px] font-black text-slate-400 uppercase tracking-wider">
-              أدوات مساعدة
-            </div>
-            
-            <div className="flex flex-col space-y-1 mt-1">
-              {onOpenCalculator && (
-                <button
-                  type="button"
-                  onClick={onOpenCalculator}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 transition text-right"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Calculator className="w-4 h-4 text-emerald-600" />
-                    <span>حاسبة العملات السريعة</span>
-                  </div>
-                  <span className="text-[10px] text-slate-400">فتح</span>
-                </button>
-              )}
-
-              {onOpenPoster && (
-                <button
-                  type="button"
-                  onClick={onOpenPoster}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 transition text-right"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Share2 className="w-4 h-4 text-sky-600" />
-                    <span>نشر وطباعة النشرة</span>
-                  </div>
-                  <span className="text-[10px] text-slate-400">فتح</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setIsLinksModalOpen(true)}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 transition text-right"
-              >
-                <div className="flex items-center gap-2.5">
-                  <Link2 className="w-4 h-4 text-amber-600" />
-                  <span>الروابط ورمز QR</span>
-                </div>
-                <span className="text-[10px] text-slate-400">عرض</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onBackToDisplay()}
-                title={`معاينة شاشة العرض بث المباشر لـ (${activeBranchName})`}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold text-[#3d3326] hover:bg-slate-100/80 hover:text-slate-900 transition text-right cursor-pointer"
-              >
-                <div className="flex items-center gap-2.5">
-                  <ExternalLink className="w-4 h-4 text-emerald-600" />
-                  <span>معاينة شاشة العرض ↗</span>
-                </div>
-                <span className="text-[10px] text-emerald-700 bg-emerald-100 border border-emerald-300 font-black px-1.5 py-0.5 rounded">بث</span>
-              </button>
-            </div>
-          </div>
-        </aside>
-
-        {/* MAIN WORKSPACE CANVAS (Left of Sidebars - ONLY THIS SCROLLS) */}
-        <div className="flex-1 min-w-0 bg-[#f8fafc] flex flex-col h-full overflow-y-auto">
+      {/* 2. FULL-WIDTH WORKSPACE BODY (NO SIDEBAR) */}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+        {/* MAIN WORKSPACE CANVAS (Fixed top and bottom bars, only main scrolls) */}
+        <div className="flex-1 min-w-0 min-h-0 bg-[#f8fafc] flex flex-col h-full overflow-hidden relative">
           
           {/* WORKSPACE TOP ACTION BAR */}
-          {activeTab === 'currencies' ? (
+          {activeTab === 'settings' ? null : activeTab === 'currencies' ? (
             <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
               <div className="flex items-center gap-3.5">
                 <div className="w-12 h-12 rounded-2xl bg-[#ecfdf5] border border-emerald-200 text-[#007a55] flex items-center justify-center shrink-0 shadow-2xs">
@@ -1190,8 +1117,17 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </div>
               </div>
 
-              {/* Top Action Buttons (العودة & إضافة عملة جديدة) */}
+              {/* Top Action Buttons */}
               <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('settings')}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4 text-slate-600" />
+                  <span>رجوع للخيارات</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={onBackToDisplay}
@@ -1199,7 +1135,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   title="العودة لشاشة العرض المباشرة"
                 >
                   <ChevronLeft className="w-4 h-4 text-slate-600" />
-                  <span>العودة</span>
+                  <span>شاشة العرض</span>
                 </button>
 
                 {canAccess('currencies') && (
@@ -1221,6 +1157,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {activeTab === 'usd' && 'إدارة سعر صرف الدولار (USD)'}
                   {activeTab === 'shop' && 'بيانات الشركة وشريط الأخبار'}
                   {activeTab === 'typography' && 'تخصيص الخط ونمط العرض'}
+                  {activeTab === 'ads' && 'نظام إعلانات الشاشة الكاملة (100% Takeover - APK TV)'}
                   {activeTab === 'users' && 'المستخدمين والصلاحيات'}
                   {activeTab === 'logs' && 'سجل تدقيق وتعديلات الأسعار'}
                   {activeTab === 'system-update' && 'ترقية وتحديث ملفات البرنامج'}
@@ -1230,6 +1167,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {activeTab === 'usd' && 'تحديث أسعار فئات الدولار (100$, 50$, 20$, 10$) وأسعار البورصة الحية'}
                   {activeTab === 'shop' && 'التحكم باسم المحل وأرقام الهاتف وشريط الأخبار التفاعلي أسفل الشاشة'}
                   {activeTab === 'typography' && 'تخصيص نوع الخط وحجم العرض ليتناسب مع شاشات التلفزيون بدقة'}
+                  {activeTab === 'ads' && 'استبدال شاشة الأسعار بالكامل بإعلانات مؤقتة تملأ الشاشة 100% لتطبيق التلفزيون ثم العودة للأسعار تلقائياً'}
                   {activeTab === 'users' && 'إدارة حسابات المستخدمين وتعيين صلاحيات الوصول للكاشير والمدير'}
                   {activeTab === 'logs' && 'متابعة سجل وتاريخ جميع التعديلات السعرية السابقة بالتوقيت والتفاصيل'}
                   {activeTab === 'system-update' && 'رفع حزمة التحديثات المحدثة (.zip / .json) وتطبيقها على السيرفر مباشرة دون استبدال يدوي للملفات'}
@@ -1241,22 +1179,79 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end">
                 <button
                   type="button"
+                  onClick={() => handleSelectTab('settings')}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4 text-slate-600" />
+                  <span>رجوع للخيارات</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={onBackToDisplay}
                   className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 shadow-2xs cursor-pointer"
                   title="العودة لشاشة العرض المباشرة"
                 >
                   <ChevronLeft className="w-4 h-4 text-slate-600" />
-                  <span>العودة</span>
+                  <span>شاشة العرض</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* TAB CONTENTS CONTAINER */}
-          <main className="flex-1 p-4 sm:p-6 pb-20">
+          {/* TAB CONTENTS CONTAINER (Only this scrolls) */}
+          <main
+            className="flex-1 min-h-0 p-4 sm:p-6 overflow-y-auto overscroll-y-contain"
+            style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+          >
             
             {/* 30-Day Trial and Activation Banner / Lock Modal */}
             <ClientActivationBanner />
+
+        {/* ========================================================================= */}
+        {/* TAB 0: SQUARE-TILE OPTIONS HUB (TABLET & DESKTOP WEB)                    */}
+        {/* ========================================================================= */}
+        {activeTab === 'settings' && (
+          <SettingsHubView
+            usdData={localUsd}
+            currenciesCount={localCurrencies.length}
+            usersCount={users.length}
+            logsCount={historyLogs.length}
+            branchesCount={branchesList.length}
+            shopInfo={localShop}
+            activeBranchName={activeBranchName}
+            permissions={{
+              canEditUsd: canAccess('usd'),
+              canEditCurrencies: canAccess('currencies'),
+              canEditShopInfo: canAccess('shop'),
+              canEditTypography: canAccess('typography'),
+              canManageUsers: canAccess('users'),
+              canViewLogs: canAccess('logs'),
+              isAdmin: !currentUser || currentUser.role === 'admin',
+            }}
+            showNetworkOption={true}
+            onOpenDisplay={handleOpenDisplayScreen}
+            onUpdateCompanyLogo={async (logoDataUrl) => {
+              const nextShop: ShopInfo = { ...localShopRef.current, logoImageUrl: logoDataUrl };
+              localShopRef.current = nextShop;
+              setLocalShop(nextShop);
+              setShopInfo(nextShop);
+              addHistoryLog('تحديث شعار الشركة', 'تم رفع وتحديث شعار الشركة من صفحة الإعدادات');
+              await handleSaveAll('تم حفظ شعار الشركة الجديد بنجاح ✅', nextShop);
+            }}
+            onSelectDestination={(dest: SettingsHubDestination) => {
+              if (dest === 'companies') {
+                setIsBranchManagerModalOpen(true);
+              } else if (dest === 'update') {
+                handleSelectTab('system-update');
+              } else if (dest === 'links') {
+                setIsLinksModalOpen(true);
+              } else {
+                handleSelectTab(dest);
+              }
+            }}
+          />
+        )}
 
         {/* ========================================================================= */}
         {/* TAB 1: CURRENCIES MANAGEMENT (CLEAN, SPACIOUS, DIRECT PRICING)           */}
@@ -1272,12 +1267,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-xs sm:text-sm font-black text-slate-900 whitespace-nowrap">
                     سعر الدولار الأساسي المعتمد في الحسابات:
-                  </span>
-                  <span className="text-[#059669] bg-[#ecfdf5] border border-emerald-200/80 px-2.5 py-1 rounded-xl text-xs font-mono font-black whitespace-nowrap">
-                    شراء: {formatNumber(localUsd.buy100)} د.ع / 100$ ({formatNumber(usdBuySingle)} د.ع / 1$)
-                  </span>
-                  <span className="text-[#dc2626] bg-[#fef2f2] border border-red-200/80 px-2.5 py-1 rounded-xl text-xs font-mono font-black whitespace-nowrap">
-                    بيع: {formatNumber(localUsd.sell100)} د.ع / 100$ ({formatNumber(usdSellSingle)} د.ع / 1$)
                   </span>
                 </div>
               </div>
@@ -1806,17 +1795,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               usdBuySingle={usdBuySingle}
               usdSellSingle={usdSellSingle}
               onClose={() => setEditingCurrency(null)}
-              onSave={(updated) => {
-                const updatedList = localCurrencies.map(c => c.id === updated.id ? updated : c);
+              onSave={async (updated) => {
+                const updatedList = localCurrenciesRef.current.map(c => c.id === updated.id ? updated : c);
+                localCurrenciesRef.current = updatedList;
+                const saveSeq = markLocalModified(false);
                 setLocalCurrencies(updatedList);
-                setCurrencies(updatedList);
-                onSaveSuccess(`تم تحديث بيانات عملة ${updated.nameAr} بنجاح!`, {
-                  usdData: localUsd,
+                setPriceDrafts({});
+                const saved = await onSaveSuccess(`تم تحديث بيانات عملة ${updated.nameAr} بنجاح!`, {
+                  usdData: localUsdRef.current,
                   currencies: updatedList,
-                  shopInfo: localShop,
-                  historyLogs: historyLogs || []
+                  shopInfo: localShopRef.current,
+                  historyLogs: historyLogsRef.current || [],
+                  users: usersRef.current,
                 });
-                setHasUnsavedChanges(false);
+                if (saved !== false) {
+                  clearLocalModified(saveSeq);
+                }
               }}
             />
 
@@ -1825,8 +1819,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               const activeCalcCurrency = activeCalcCurrencyId ? localCurrencies.find(c => c.id === activeCalcCurrencyId) : null;
               if (!activeCalcCurrency) return null;
 
-              const currentBuyUsd = activeCalcCurrency.buyPriceUsd ?? (usdBuySingle > 0 ? Number(((activeCalcCurrency.buyPrice || 0) / usdBuySingle).toFixed(2)) : 0);
-              const currentSellUsd = activeCalcCurrency.sellPriceUsd ?? (usdSellSingle > 0 ? Number(((activeCalcCurrency.sellPrice || 0) / usdSellSingle).toFixed(2)) : 0);
+              const currentBuyUsd = activeCalcCurrency.buyPriceUsd ?? (usdBuySingle > 0 ? ((activeCalcCurrency.buyPrice / usdBuySingle) >= 1 ? Number((activeCalcCurrency.buyPrice / usdBuySingle).toFixed(4)) : Number((activeCalcCurrency.buyPrice / usdBuySingle).toFixed(12))) : 0);
+              const currentSellUsd = activeCalcCurrency.sellPriceUsd ?? (usdSellSingle > 0 ? ((activeCalcCurrency.sellPrice / usdSellSingle) >= 1 ? Number((activeCalcCurrency.sellPrice / usdSellSingle).toFixed(4)) : Number((activeCalcCurrency.sellPrice / usdSellSingle).toFixed(12))) : 0);
 
               return (
                 <CurrencyPriceCalculator
@@ -1836,18 +1830,21 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   currentBuyUsd={currentBuyUsd}
                   currentSellUsd={currentSellUsd}
                   initialTarget={calcTargetField}
-                  onApplyPrice={(target, buyVal, sellVal) => {
+                  onApplyPrice={async (target, buyVal, sellVal) => {
                     const bVal = buyVal;
                     const sVal = sellVal !== undefined ? sellVal : buyVal;
+                    const currentUsd = localUsdRef.current;
+                    const bSingle = (currentUsd.buy100 || 154000) / 100;
+                    const sSingle = (currentUsd.sell100 || 154500) / 100;
 
-                    const updatedCurrencies = localCurrencies.map((c) => {
+                    const updatedCurrencies = localCurrenciesRef.current.map((c) => {
                       if (c.id !== activeCalcCurrency.id) return c;
 
-                      const newBUsd = target === 'buy' || target === 'both' ? bVal : (c.buyPriceUsd ?? (usdBuySingle > 0 ? Number((c.buyPrice / usdBuySingle).toFixed(2)) : 0));
-                      const newSUsd = target === 'sell' || target === 'both' ? sVal : (c.sellPriceUsd ?? (usdSellSingle > 0 ? Number((c.sellPrice / usdSellSingle).toFixed(2)) : 0));
+                      const newBUsd = target === 'buy' || target === 'both' ? bVal : (c.buyPriceUsd ?? (bSingle > 0 ? ((c.buyPrice / bSingle) >= 1 ? Number((c.buyPrice / bSingle).toFixed(4)) : Number((c.buyPrice / bSingle).toFixed(12))) : 0));
+                      const newSUsd = target === 'sell' || target === 'both' ? sVal : (c.sellPriceUsd ?? (sSingle > 0 ? ((c.sellPrice / sSingle) >= 1 ? Number((c.sellPrice / sSingle).toFixed(4)) : Number((c.sellPrice / sSingle).toFixed(12))) : 0));
 
-                      const newBuyIqd = Math.round(newBUsd * usdBuySingle);
-                      const newSellIqd = Math.round(newSUsd * usdSellSingle);
+                      const newBuyIqd = newBUsd >= 1 ? Math.round(newBUsd * bSingle) : Number((newBUsd * bSingle).toFixed(12));
+                      const newSellIqd = newSUsd >= 1 ? Math.round(newSUsd * sSingle) : Number((newSUsd * sSingle).toFixed(12));
 
                       return {
                         ...c,
@@ -1859,23 +1856,29 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       };
                     });
 
+                    localCurrenciesRef.current = updatedCurrencies;
+                    const saveSeq = markLocalModified(false);
                     setLocalCurrencies(updatedCurrencies);
-                    setCurrencies(updatedCurrencies);
-                    isLocallyModifiedRef.current = false;
-                    setHasUnsavedChanges(false);
+                    setPriceDrafts({});
 
                     // Save immediately to server and broadcast to phone/TV screens!
                     const targetName = target === 'buy' ? 'سعر الشراء' : (target === 'sell' ? 'سعر البيع' : 'سعر الشراء والبيع');
                     const msg = `تم تطبيق ${bVal}$ في ${targetName} لعملة ${activeCalcCurrency.nameAr} وبثها لجميع الأجهزة فوراً!`;
                     
-                    onSaveSuccess(msg, {
-                      usdData: localUsd,
+                    const saved = await onSaveSuccess(msg, {
+                      usdData: localUsdRef.current,
                       currencies: updatedCurrencies,
-                      shopInfo: localShop,
-                      historyLogs: historyLogs || [],
-                      users: users
+                      shopInfo: localShopRef.current,
+                      historyLogs: historyLogsRef.current || [],
+                      users: usersRef.current
                     });
-                    showSavedFeedback(msg);
+                    if (saved !== false) {
+                      clearLocalModified(saveSeq);
+                      showSavedFeedback(msg);
+                    } else {
+                      setHasUnsavedChanges(true);
+                      onDirtyStateChange?.(true);
+                    }
                   }}
                   onClose={() => setActiveCalcCurrencyId(null)}
                 />
@@ -1925,11 +1928,33 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="number"
                     value={localUsd.buy100 || ''}
                     onChange={(e) => {
-                      setHasUnsavedChanges(true);
-                      isLocallyModifiedRef.current = true;
+                      markLocalModified(true);
                       const val = parseFloat(e.target.value) || 0;
-                      const newUsd = { ...localUsd, buy100: val };
+                      const prevUsd = localUsdRef.current;
+                      const newUsd = { ...prevUsd, buy100: val };
+                      localUsdRef.current = newUsd;
                       setLocalUsd(newUsd);
+
+                      // Automatically recalculate foreign currencies buy prices in IQD
+                      const newBuySingle = val / 100;
+                      if (newBuySingle > 0) {
+                        const prevBuySingle = (prevUsd.buy100 || 0) / 100;
+                        const updatedList = localCurrenciesRef.current.map((c) => {
+                          if (c.priceCalculationMode !== 'manual_iqd') {
+                            const bUsd = (c.buyPriceUsd !== undefined && c.buyPriceUsd > 0)
+                              ? c.buyPriceUsd
+                              : (prevBuySingle > 0 && c.buyPrice ? ((c.buyPrice / prevBuySingle) >= 1 ? Number((c.buyPrice / prevBuySingle).toFixed(4)) : Number((c.buyPrice / prevBuySingle).toFixed(12))) : 0);
+                            return {
+                              ...c,
+                              buyPriceUsd: bUsd,
+                              buyPrice: bUsd > 0 ? (bUsd >= 1 ? Math.round(bUsd * newBuySingle) : Number((bUsd * newBuySingle).toFixed(12))) : c.buyPrice,
+                            };
+                          }
+                          return c;
+                        });
+                        localCurrenciesRef.current = updatedList;
+                        setLocalCurrencies(updatedList);
+                      }
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleSaveAll('تم حفظ وتحديث سعر الدولار وبثه لشاشة العرض بنجاح!');
@@ -1955,11 +1980,33 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="number"
                     value={localUsd.sell100 || ''}
                     onChange={(e) => {
-                      setHasUnsavedChanges(true);
-                      isLocallyModifiedRef.current = true;
+                      markLocalModified(true);
                       const val = parseFloat(e.target.value) || 0;
-                      const newUsd = { ...localUsd, sell100: val };
+                      const prevUsd = localUsdRef.current;
+                      const newUsd = { ...prevUsd, sell100: val };
+                      localUsdRef.current = newUsd;
                       setLocalUsd(newUsd);
+
+                      // Automatically recalculate foreign currencies sell prices in IQD
+                      const newSellSingle = val / 100;
+                      if (newSellSingle > 0) {
+                        const prevSellSingle = (prevUsd.sell100 || 0) / 100;
+                        const updatedList = localCurrenciesRef.current.map((c) => {
+                          if (c.priceCalculationMode !== 'manual_iqd') {
+                            const sUsd = (c.sellPriceUsd !== undefined && c.sellPriceUsd > 0)
+                              ? c.sellPriceUsd
+                              : (prevSellSingle > 0 && c.sellPrice ? ((c.sellPrice / prevSellSingle) >= 1 ? Number((c.sellPrice / prevSellSingle).toFixed(4)) : Number((c.sellPrice / prevSellSingle).toFixed(12))) : 0);
+                            return {
+                              ...c,
+                              sellPriceUsd: sUsd,
+                              sellPrice: sUsd > 0 ? (sUsd >= 1 ? Math.round(sUsd * newSellSingle) : Number((sUsd * newSellSingle).toFixed(12))) : c.sellPrice,
+                            };
+                          }
+                          return c;
+                        });
+                        localCurrenciesRef.current = updatedList;
+                        setLocalCurrencies(updatedList);
+                      }
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleSaveAll('تم حفظ وتحديث سعر الدولار وبثه لشاشة العرض بنجاح!');
@@ -1978,7 +2025,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => recalculateAllFromUsd(localUsd.buy100, localUsd.sell100)}
+                  onClick={() => recalculateAllFromUsd(localUsdRef.current.buy100, localUsdRef.current.sell100)}
                   className="px-5 py-3 bg-emerald-50 hover:bg-emerald-100 text-[#008751] border border-emerald-300 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition active:scale-95 shadow-2xs w-full sm:w-auto"
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -2069,11 +2116,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     type="checkbox"
                     id="officialToggle"
                     checked={localShop.showOfficialRate}
-                    onChange={(e) => {
-                      setHasUnsavedChanges(true);
-                      isLocallyModifiedRef.current = true;
-                      setLocalShop((prev) => ({ ...prev, showOfficialRate: e.target.checked }));
-                    }}
+                    onChange={(e) => updateShopDraft({ showOfficialRate: e.target.checked })}
                     className="w-4 h-4 text-[#008751] rounded focus:ring-emerald-500"
                   />
                 </div>
@@ -2087,10 +2130,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       type="number"
                       value={localUsd.officialRate100 || ''}
                       onChange={(e) => {
-                        setHasUnsavedChanges(true);
-                        isLocallyModifiedRef.current = true;
+                        markLocalModified(true);
                         const val = parseFloat(e.target.value) || 0;
-                        setLocalUsd((prev) => ({ ...prev, officialRate100: val }));
+                        const nextUsd = { ...localUsdRef.current, officialRate100: val };
+                        localUsdRef.current = nextUsd;
+                        setLocalUsd(nextUsd);
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') handleSaveAll();
@@ -2214,12 +2258,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   return (
                     <div
                       key={fontItem.id}
-                      onClick={() => {
-                        const updatedShop = { ...localShop, fontFamily: fontItem.id as any };
-                        setHasUnsavedChanges(true);
-                        setLocalShop(updatedShop);
-                        setShopInfo(updatedShop);
-                      }}
+                      onClick={() => updateShopDraft({ fontFamily: fontItem.id as any })}
                       className={`p-4 rounded-xl border-2 cursor-pointer transition-all duration-200 flex flex-col justify-between gap-3 ${
                         isSelected
                           ? 'border-[#008751] bg-emerald-50/40 shadow-xs ring-2 ring-emerald-500/20'
@@ -2275,10 +2314,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     value={localShop.fontSizePx || 16}
                     onChange={(e) => {
                       const val = Number(e.target.value);
-                      const updated = { ...localShop, fontSizePx: val, fontSize: undefined };
-                      setHasUnsavedChanges(true);
-                      setLocalShop(updated);
-                      setShopInfo(updated);
+                      updateShopDraft({ fontSizePx: val, fontSize: undefined });
                     }}
                     className="w-full h-2.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-[#008751]"
                   />
@@ -2288,12 +2324,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       <button
                         key={num}
                         type="button"
-                        onClick={() => {
-                          const updated = { ...localShop, fontSizePx: num, fontSize: undefined };
-                          setHasUnsavedChanges(true);
-                          setLocalShop(updated);
-                          setShopInfo(updated);
-                        }}
+                        onClick={() => updateShopDraft({ fontSizePx: num, fontSize: undefined })}
                         className={`py-1.5 px-1 rounded-lg border text-xs font-mono font-bold transition ${
                           (localShop.fontSizePx || 16) === num
                             ? 'border-[#008751] bg-[#008751] text-white'
@@ -2327,12 +2358,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       <button
                         key={wt.id}
                         type="button"
-                        onClick={() => {
-                          const updated = { ...localShop, fontWeight: wt.id as any };
-                          setHasUnsavedChanges(true);
-                          setLocalShop(updated);
-                          setShopInfo(updated);
-                        }}
+                        onClick={() => updateShopDraft({ fontWeight: wt.id as any })}
                         className={`p-3 rounded-xl border-2 text-right transition flex flex-col justify-between gap-1 ${
                           isSelected
                             ? 'border-[#008751] bg-emerald-50/50 text-[#008751] font-black'
@@ -2390,10 +2416,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   value={localShop.currencyPriceFontSizePx || 30}
                   onChange={(e) => {
                     const val = Number(e.target.value);
-                    const updated = { ...localShop, currencyPriceFontSizePx: val };
-                    setHasUnsavedChanges(true);
-                    setLocalShop(updated);
-                    setShopInfo(updated);
+                    updateShopDraft({ currencyPriceFontSizePx: val });
                   }}
                   className="w-full h-3 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-[#008751]"
                 />
@@ -2411,20 +2434,75 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       key={preset.val}
                       type="button"
                       onClick={() => {
-                        const updated = { ...localShop, currencyPriceFontSizePx: preset.val };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم ضبط حجم أرقام العملات إلى ${preset.val}px بنجاح`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم ضبط حجم أرقام العملات: ${preset.val}px`);
+                        saveInstantShopPatch(
+                          { currencyPriceFontSizePx: preset.val },
+                          `تم ضبط حجم أرقام العملات إلى ${preset.val}px بنجاح`,
+                          `تم ضبط حجم أرقام العملات: ${preset.val}px`
+                        );
                       }}
                       className={`py-2 px-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
                         (localShop.currencyPriceFontSizePx || 30) === preset.val
+                          ? 'border-[#008751] bg-[#008751] text-white shadow-2xs'
+                          : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 1.5 USD Price Numbers Font Size (حجم خط أرقام سعر الدولار الأمريكي - شراء وبيع) */}
+              <div className="space-y-3 pt-3 border-t border-slate-200">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <label className="text-xs font-black text-slate-900">
+                      حجم خط أرقام سعر الدولار الأمريكي $ (سعر الشراء وسعر البيع في أعلى الشاشة)
+                    </label>
+                  </div>
+                  <span className="text-xs font-mono font-black text-emerald-800 bg-emerald-100/90 border border-emerald-300 px-3 py-1 rounded-xl">
+                    حجم الدولار: {localShop.usdPriceFontSizePx || 72} px
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-500 font-bold">
+                  تحكم بحرية في تكبير أو تصغير أرقام سعر صرف الدولار ($) لتكون عملاقة وواضحة جداً للزبائن في الصالة ومن مسافات بعيدة
+                </p>
+
+                <input
+                  type="range"
+                  min="46"
+                  max="84"
+                  step="2"
+                  value={localShop.usdPriceFontSizePx || 70}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    updateShopDraft({ usdPriceFontSizePx: val });
+                  }}
+                  className="w-full h-3 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-[#008751]"
+                />
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
+                  {[
+                    { label: 'مدمج (52px)', val: 52 },
+                    { label: 'متناسق (62px)', val: 62 },
+                    { label: 'كبير ومميز (70px) ★', val: 70 },
+                    { label: 'بارز للشاشات (78px)', val: 78 },
+                    { label: 'أقصى حجم متناسق (84px)', val: 84 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.val}
+                      type="button"
+                      onClick={() => {
+                        saveInstantShopPatch(
+                          { usdPriceFontSizePx: preset.val },
+                          `تم ضبط حجم أرقام الدولار إلى ${preset.val}px بنجاح`,
+                          `تم ضبط حجم أرقام الدولار: ${preset.val}px`
+                        );
+                      }}
+                      className={`py-2 px-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        (localShop.usdPriceFontSizePx || 70) === preset.val
                           ? 'border-[#008751] bg-[#008751] text-white shadow-2xs'
                           : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
                       }`}
@@ -2453,17 +2531,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     <div
                       key={fontOption.id}
                       onClick={() => {
-                        const updated = { ...localShop, currencyPriceFontFamily: fontOption.id as any };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم اختيار خط ${fontOption.label} لأرقام العملات`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم اختيار نوع خط الأرقام: ${fontOption.label}`);
+                        saveInstantShopPatch(
+                          { currencyPriceFontFamily: fontOption.id as any },
+                          `تم اختيار خط ${fontOption.label} لأرقام العملات`,
+                          `تم اختيار نوع خط الأرقام: ${fontOption.label}`
+                        );
                       }}
                       className={`p-3 rounded-xl border-2 cursor-pointer transition flex flex-col justify-between gap-1.5 ${
                         (localShop.currencyPriceFontFamily || 'mono') === fontOption.id
@@ -2500,17 +2572,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         key={wt.id}
                         type="button"
                         onClick={() => {
-                          const updated = { ...localShop, currencyPriceFontWeight: wt.id as any };
-                          setLocalShop(updated);
-                          setShopInfo(updated);
-                          setHasUnsavedChanges(false);
-                          onSaveSuccess(`تم ضبط سُمك أرقام العملات إلى ${wt.label}`, {
-                            usdData: localUsd,
-                            currencies: localCurrencies,
-                            shopInfo: updated,
-                            historyLogs: historyLogs || []
-                          });
-                          showSavedFeedback(`تم ضبط سُمك أرقام العملات: ${wt.label}`);
+                          saveInstantShopPatch(
+                            { currencyPriceFontWeight: wt.id as any },
+                            `تم ضبط سُمك أرقام العملات إلى ${wt.label}`,
+                            `تم ضبط سُمك أرقام العملات: ${wt.label}`
+                          );
                         }}
                         className={`p-3 rounded-xl border-2 text-right transition flex items-center justify-between ${
                           isSelected
@@ -2549,17 +2615,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       key={preset.val}
                       type="button"
                       onClick={() => {
-                        const updated = { ...localShop, currencyNameFontSizePx: preset.val };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم ضبط حجم أسماء العملات إلى ${preset.val}px`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم ضبط حجم أسماء العملات: ${preset.val}px`);
+                        saveInstantShopPatch(
+                          { currencyNameFontSizePx: preset.val },
+                          `تم ضبط حجم أسماء العملات إلى ${preset.val}px`,
+                          `تم ضبط حجم أسماء العملات: ${preset.val}px`
+                        );
                       }}
                       className={`py-2 px-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
                         (localShop.currencyNameFontSizePx || 20) === preset.val
@@ -2657,10 +2717,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   value={localShop.flagWidthPx || 38}
                   onChange={(e) => {
                     const val = Number(e.target.value);
-                    const updated = { ...localShop, flagWidthPx: val };
-                    setHasUnsavedChanges(true);
-                    setLocalShop(updated);
-                    setShopInfo(updated);
+                    updateShopDraft({ flagWidthPx: val });
                   }}
                   className="w-full h-3 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-[#008751]"
                 />
@@ -2677,17 +2734,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       key={preset.val}
                       type="button"
                       onClick={() => {
-                        const updated = { ...localShop, flagWidthPx: preset.val };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم ضبط حجم أعلام العملات إلى ${preset.val}px`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم ضبط حجم الأعلام: ${preset.val}px`);
+                        saveInstantShopPatch(
+                          { flagWidthPx: preset.val },
+                          `تم ضبط حجم أعلام العملات إلى ${preset.val}px`,
+                          `تم ضبط حجم الأعلام: ${preset.val}px`
+                        );
                       }}
                       className={`py-2 px-2 rounded-xl border text-xs font-bold transition cursor-pointer flex flex-col items-center gap-1.5 ${
                         (localShop.flagWidthPx || 38) === preset.val
@@ -2729,17 +2780,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       key={preset.val}
                       type="button"
                       onClick={() => {
-                        const updated = { ...localShop, usdFlagWidthPx: preset.val };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم ضبط حجم علم الدولار إلى ${preset.val}px`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم ضبط علم الدولار: ${preset.val}px`);
+                        saveInstantShopPatch(
+                          { usdFlagWidthPx: preset.val },
+                          `تم ضبط حجم علم الدولار إلى ${preset.val}px`,
+                          `تم ضبط علم الدولار: ${preset.val}px`
+                        );
                       }}
                       className={`py-2 px-3 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center justify-between gap-2 ${
                         (localShop.usdFlagWidthPx || 40) === preset.val
@@ -2819,13 +2864,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const current = localShop.tableRowHeightPx || 42;
+                      const current = localShopRef.current.tableRowHeightPx || 42;
                       const next = Math.max(24, current - 2);
-                      const updated = { ...localShop, tableRowHeightPx: next };
-                      setLocalShop(updated);
-                      setShopInfo(updated);
-                      setHasUnsavedChanges(true);
-                      isLocallyModifiedRef.current = true;
+                      updateShopDraft({ tableRowHeightPx: next });
                     }}
                     className="w-10 h-10 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 active:scale-95 text-slate-800 font-black text-lg flex items-center justify-center transition shadow-2xs cursor-pointer"
                     title="تقليل المسافة 2px"
@@ -2842,11 +2883,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       onChange={(e) => {
                         const val = parseInt(e.target.value, 10);
                         if (!isNaN(val) && val >= 20 && val <= 100) {
-                          const updated = { ...localShop, tableRowHeightPx: val };
-                          setLocalShop(updated);
-                          setShopInfo(updated);
-                          setHasUnsavedChanges(true);
-                          isLocallyModifiedRef.current = true;
+                          updateShopDraft({ tableRowHeightPx: val });
                         }
                       }}
                       className="w-24 text-center font-mono font-black text-base py-2 px-2 bg-white border-2 border-indigo-400 rounded-xl text-indigo-950 outline-none shadow-2xs"
@@ -2859,13 +2896,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const current = localShop.tableRowHeightPx || 42;
+                      const current = localShopRef.current.tableRowHeightPx || 42;
                       const next = Math.min(80, current + 2);
-                      const updated = { ...localShop, tableRowHeightPx: next };
-                      setLocalShop(updated);
-                      setShopInfo(updated);
-                      setHasUnsavedChanges(true);
-                      isLocallyModifiedRef.current = true;
+                      updateShopDraft({ tableRowHeightPx: next });
                     }}
                     className="w-10 h-10 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 active:scale-95 text-slate-800 font-black text-lg flex items-center justify-center transition shadow-2xs cursor-pointer"
                     title="زيادة المسافة 2px"
@@ -2876,13 +2909,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onSaveSuccess(`تم حفظ تباعد الأسطر إلى ${localShop.tableRowHeightPx || 42}px`, {
-                        usdData: localUsd,
-                        currencies: localCurrencies,
-                        shopInfo: localShop,
-                        historyLogs: historyLogs || []
-                      });
-                      showSavedFeedback(`تم تثبيت تباعد الأسطر: ${localShop.tableRowHeightPx || 42}px`);
+                      const rowPx = localShopRef.current.tableRowHeightPx || 42;
+                      saveInstantShopPatch(
+                        { tableRowHeightPx: rowPx },
+                        `تم حفظ تباعد الأسطر إلى ${rowPx}px`,
+                        `تم تثبيت تباعد الأسطر: ${rowPx}px`
+                      );
                     }}
                     className="mr-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl text-xs font-black shadow-xs transition active:scale-95 cursor-pointer"
                   >
@@ -2909,20 +2941,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   value={localShop.tableRowHeightPx || 42}
                   onChange={(e) => {
                     const val = parseInt(e.target.value, 10);
-                    const updated = { ...localShop, tableRowHeightPx: val };
-                    setLocalShop(updated);
-                    setShopInfo(updated);
-                    setHasUnsavedChanges(true);
-                    isLocallyModifiedRef.current = true;
+                    updateShopDraft({ tableRowHeightPx: val });
                   }}
                   onMouseUp={() => {
-                    onSaveSuccess(`تم ضبط ارتفاع أسطر العملات إلى ${localShop.tableRowHeightPx || 42}px`, {
-                      usdData: localUsd,
-                      currencies: localCurrencies,
-                      shopInfo: localShop,
-                      historyLogs: historyLogs || []
-                    });
-                    showSavedFeedback(`تم حفظ ارتفاع أسطر العملات: ${localShop.tableRowHeightPx || 42}px`);
+                    const rowPx = localShopRef.current.tableRowHeightPx || 42;
+                    saveInstantShopPatch(
+                      { tableRowHeightPx: rowPx },
+                      `تم ضبط ارتفاع أسطر العملات إلى ${rowPx}px`,
+                      `تم حفظ ارتفاع أسطر العملات: ${rowPx}px`
+                    );
                   }}
                   className="w-full accent-indigo-600 cursor-pointer h-2.5 bg-slate-200 rounded-lg"
                 />
@@ -2945,17 +2972,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       key={preset.val}
                       type="button"
                       onClick={() => {
-                        const updated = { ...localShop, tableRowHeightPx: preset.val };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم ضبط تباعد الأسطر إلى ${preset.val}px`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback(`تم تفعيل تباعد الأسطر: ${preset.val}px`);
+                        saveInstantShopPatch(
+                          { tableRowHeightPx: preset.val },
+                          `تم ضبط تباعد الأسطر إلى ${preset.val}px`,
+                          `تم تفعيل تباعد الأسطر: ${preset.val}px`
+                        );
                       }}
                       className={`p-3 rounded-xl border text-right transition cursor-pointer flex flex-col justify-between gap-1 ${
                         (localShop.tableRowHeightPx || 42) === preset.val
@@ -3055,18 +3076,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 {/* 1. Sky Theme Card */}
                 <div 
                   onClick={() => {
-                    const updated = { ...localShop, theme: 'sky' as const };
-                    setLocalShop(updated);
-                    setShopInfo(updated);
-                    isLocallyModifiedRef.current = false;
-                    setHasUnsavedChanges(false);
-                    onSaveSuccess(`تم اعتماد الثيم السمائي الفاتح اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                      usdData: localUsd,
-                      currencies: localCurrencies,
-                      shopInfo: updated,
-                      historyLogs: historyLogs || []
-                    });
-                    showSavedFeedback('تم تفعيل الثيم السمائي الفاتح اللامع للشركة ✨');
+                    saveInstantShopPatch(
+                      { theme: 'sky' },
+                      `تم اعتماد الثيم السمائي الفاتح اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                      'تم تفعيل الثيم السمائي الفاتح اللامع للشركة ✨'
+                    );
                   }}
                   className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                     (!localShop.theme || localShop.theme === 'sky')
@@ -3106,18 +3120,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 {/* 2. Black Glossy Theme Card */}
                 <div 
                   onClick={() => {
-                    const updated = { ...localShop, theme: 'black' as const };
-                    setLocalShop(updated);
-                    setShopInfo(updated);
-                    isLocallyModifiedRef.current = false;
-                    setHasUnsavedChanges(false);
-                    onSaveSuccess(`تم اعتماد الثيم الأسود الملكي اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                      usdData: localUsd,
-                      currencies: localCurrencies,
-                      shopInfo: updated,
-                      historyLogs: historyLogs || []
-                    });
-                    showSavedFeedback('تم تفعيل الثيم الأسود الملكي اللامع للشركة 🌙');
+                    saveInstantShopPatch(
+                      { theme: 'black' },
+                      `تم اعتماد الثيم الأسود الملكي اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                      'تم تفعيل الثيم الأسود الملكي اللامع للشركة 🌙'
+                    );
                   }}
                   className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                     (localShop.theme === 'black' || localShop.theme === 'dark')
@@ -3157,18 +3164,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 {/* 3. Classic White Theme Card */}
                 <div 
                   onClick={() => {
-                    const updated = { ...localShop, theme: 'white' as const };
-                    setLocalShop(updated);
-                    setShopInfo(updated);
-                    isLocallyModifiedRef.current = false;
-                    setHasUnsavedChanges(false);
-                    onSaveSuccess(`تم اعتماد الثيم الأبيض لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                      usdData: localUsd,
-                      currencies: localCurrencies,
-                      shopInfo: updated,
-                      historyLogs: historyLogs || []
-                    });
-                    showSavedFeedback('تم تفعيل الثيم الأبيض للشركة ☀️');
+                    saveInstantShopPatch(
+                      { theme: 'white' },
+                      `تم اعتماد الثيم الأبيض لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                      'تم تفعيل الثيم الأبيض للشركة ☀️'
+                    );
                   }}
                   className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                     (localShop.theme === 'white')
@@ -3370,18 +3370,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     {/* 1. Sky Theme Card (سمائي فاتح شلون لون السما على بياض بي لمعه) */}
                     <div 
                       onClick={() => {
-                        const updated = { ...localShop, theme: 'sky' as const };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        isLocallyModifiedRef.current = false;
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم اعتماد الثيم السمائي الفاتح اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback('تم تفعيل الثيم السمائي الفاتح اللامع للشركة ✨');
+                        saveInstantShopPatch(
+                          { theme: 'sky' },
+                          `تم اعتماد الثيم السمائي الفاتح اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                          'تم تفعيل الثيم السمائي الفاتح اللامع للشركة ✨'
+                        );
                       }}
                       className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                         (!localShop.theme || localShop.theme === 'sky')
@@ -3423,18 +3416,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     {/* 2. Black Glossy Theme Card (أسود ملكي بي لمعة نيونية) */}
                     <div 
                       onClick={() => {
-                        const updated = { ...localShop, theme: 'black' as const };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        isLocallyModifiedRef.current = false;
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم اعتماد الثيم الأسود الملكي اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback('تم تفعيل الثيم الأسود الملكي اللامع للشركة 🌙');
+                        saveInstantShopPatch(
+                          { theme: 'black' },
+                          `تم اعتماد الثيم الأسود الملكي اللامع لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                          'تم تفعيل الثيم الأسود الملكي اللامع للشركة 🌙'
+                        );
                       }}
                       className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                         (localShop.theme === 'black' || localShop.theme === 'dark')
@@ -3476,18 +3462,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                     {/* 3. Classic White Theme Card */}
                     <div 
                       onClick={() => {
-                        const updated = { ...localShop, theme: 'white' as const };
-                        setLocalShop(updated);
-                        setShopInfo(updated);
-                        isLocallyModifiedRef.current = false;
-                        setHasUnsavedChanges(false);
-                        onSaveSuccess(`تم اعتماد الثيم الأبيض لشاشة (${activeBranchName}) وبث التغيير بنجاح`, {
-                          usdData: localUsd,
-                          currencies: localCurrencies,
-                          shopInfo: updated,
-                          historyLogs: historyLogs || []
-                        });
-                        showSavedFeedback('تم تفعيل الثيم الأبيض للشركة ☀️');
+                        saveInstantShopPatch(
+                          { theme: 'white' },
+                          `تم اعتماد الثيم الأبيض لشاشة (${activeBranchName}) وبث التغيير بنجاح`,
+                          'تم تفعيل الثيم الأبيض للشركة ☀️'
+                        );
                       }}
                       className={`relative p-4 rounded-2xl border-2 transition-all cursor-pointer overflow-hidden ${
                         (localShop.theme === 'white')
@@ -3528,22 +3507,229 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   </div>
                 </div>
 
-                {/* News Ticker Text & Speed */}
-                <div className="pt-2 space-y-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      نص شريط الأخبار المتحرك (Ticker)
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={localShop.tickerText}
-                      onChange={(e) => handleShopFieldChange('tickerText', e.target.value)}
-                      placeholder="اكتب ملاحظة أو تنويه للزبائن يظهر متحركاً أسفل الشاشة..."
-                      className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:bg-white focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+                {/* ========================================================================= */}
+                {/* News Ticker Bar Comprehensive Suite (شريط الأخبار المتحرك والتخصيص الشامل) */}
+                {/* ========================================================================= */}
+                <div className="pt-2 space-y-4">
+                  {/* Ticker Main Toggle Card */}
+                  <div className="p-4 rounded-xl border-2 transition-all flex items-center justify-between gap-4 bg-slate-50 border-slate-200">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold transition ${localShop.showTicker !== false ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
+                        <Megaphone className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-black text-slate-900">
+                          شريط الأخبار والتنويهات المتحرك (Ticker)
+                        </h4>
+                        <p className="text-xs text-slate-500 font-bold">
+                          {localShop.showTicker !== false ? 'الشريط مفعل ويتحرك أسفل شاشة التلفزيون' : 'الشريط معطل ومخفي حالياً'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextVal = !(localShopRef.current.showTicker !== false);
+                        saveInstantShopPatch(
+                          { showTicker: nextVal },
+                          nextVal ? 'تم تفعيل شريط الأخبار وبثه للشاشة' : 'تم إخفاء شريط الأخبار بنجاح',
+                          nextVal ? 'تم تفعيل شريط الأخبار' : 'تم إخفاء شريط الأخبار'
+                        );
+                      }}
+                      className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        localShop.showTicker !== false ? 'bg-[#008751]' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                          localShop.showTicker !== false ? '-translate-x-7' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* 1. Ticker Direction Selector (اتجاه حركة الشريط) */}
+                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                        <span>اتجاه حركة شريط الأخبار</span>
+                        <span className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 font-black">
+                          {localShop.tickerDirection === 'ltr' ? 'من اليسار إلى اليمين' : 'عكس الاتجاه (من اليمين إلى اليسار)'}
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveInstantShopPatch(
+                            { tickerDirection: 'rtl' },
+                            'تم ضبط اتجاه الشريط (عكس الاتجاه) وبثه للشاشة',
+                            'تم تفعيل الاتجاه المعكوس للشريط'
+                          );
+                        }}
+                        className={`p-3 text-xs font-bold rounded-xl border transition text-right flex items-center justify-between cursor-pointer ${
+                          localShop.tickerDirection !== 'ltr'
+                            ? 'bg-[#008751] text-white border-[#008751] shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-black">عكس الاتجاه (من اليمين إلى اليسار) ←</div>
+                          <div className={`text-[10px] mt-0.5 ${localShop.tickerDirection !== 'ltr' ? 'text-emerald-100' : 'text-slate-500'}`}>
+                            الخيار المطلوب للتلفزيون (حركة طبيعية ومريحة للعين)
+                          </div>
+                        </div>
+                        {localShop.tickerDirection !== 'ltr' && <Check className="w-4 h-4 shrink-0 text-white" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveInstantShopPatch(
+                            { tickerDirection: 'ltr' },
+                            'تم ضبط اتجاه الشريط (من اليسار إلى اليمين) وبثه للشاشة',
+                            'تم تغيير اتجاه الشريط'
+                          );
+                        }}
+                        className={`p-3 text-xs font-bold rounded-xl border transition text-right flex items-center justify-between cursor-pointer ${
+                          localShop.tickerDirection === 'ltr'
+                            ? 'bg-[#008751] text-white border-[#008751] shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-black">الاتجاه العادي (من اليسار إلى اليمين) →</div>
+                          <div className={`text-[10px] mt-0.5 ${localShop.tickerDirection === 'ltr' ? 'text-emerald-100' : 'text-slate-500'}`}>
+                            الاتجاه السابق
+                          </div>
+                        </div>
+                        {localShop.tickerDirection === 'ltr' && <Check className="w-4 h-4 shrink-0 text-white" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 2. Badge & Main Text */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="md:col-span-1">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        شارة البداية للشريط (Badge)
+                      </label>
+                      <input
+                        type="text"
+                        value={localShop.tickerBadgeText ?? 'تنويه البورصة:'}
+                        onChange={(e) => handleShopFieldChange('tickerBadgeText', e.target.value)}
+                        placeholder="تنويه البورصة:"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:bg-white focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+                      />
+                      <span className="text-[10px] text-slate-500 block mt-1">تظهر بشارة ذهبية مميزة في مقدمة الشريط</span>
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        النص الإخباري والتنويه الرئيسي
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={localShop.tickerText ?? ''}
+                        onChange={(e) => handleShopFieldChange('tickerText', e.target.value)}
+                        placeholder="ملاحظة: الأسعار متغيرة بحسب حركة البورصة المحلية والأنباء الاقتصادية. يرجى التأكد عند إجراء التحويل."
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:bg-white focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. Customizable Branches Text & Toggle */}
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span>نص فروع الشركة ومميزات الأمان</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={localShop.showTickerBranches !== false}
+                          onChange={(e) => handleShopFieldChange('showTickerBranches', e.target.checked)}
+                          className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                        />
+                        <span>إظهار في الشريط</span>
+                      </label>
+                    </div>
+                    <input
+                      type="text"
+                      value={localShop.tickerBranchesText ?? ''}
+                      onChange={(e) => handleShopFieldChange('tickerBranchesText', e.target.value)}
+                      placeholder="فروعنا في النجف - شارع الصادق / بغداد - الكرادة • أمان في التعاملات • سرعة في التحويل"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
 
-                  {/* Ticker Speed Selector */}
+                  {/* 4. Company Motto / Slogan & Toggle */}
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span>شعار الشركة أو العبارة الترويجية (Motto)</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={localShop.showTickerMotto !== false}
+                          onChange={(e) => handleShopFieldChange('showTickerMotto', e.target.checked)}
+                          className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                        />
+                        <span>إظهار في الشريط</span>
+                      </label>
+                    </div>
+                    <input
+                      type="text"
+                      value={localShop.tickerMottoText ?? ''}
+                      onChange={(e) => handleShopFieldChange('tickerMottoText', e.target.value)}
+                      placeholder="عطاء الغري للصرافة | دقة في التعامل وسرعة في الإنجاز"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  {/* 5. Extra Custom Announcement */}
+                  <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-sky-600" />
+                      <span>إعلان إضافي مخصص (اختياري - يظهر بأيقونة مضيئة)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={localShop.tickerCustomText ?? ''}
+                      onChange={(e) => handleShopFieldChange('tickerCustomText', e.target.value)}
+                      placeholder="مثال: نسترعي انتباه زبائننا الكرام بتوفير خدمة الحوالات الفورية إلى تركيا والصين والإمارات"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900 text-xs focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  {/* 6. Phone and Location toggles in ticker */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={localShop.showTickerPhone !== false}
+                        onChange={(e) => handleShopFieldChange('showTickerPhone', e.target.checked)}
+                        className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                      />
+                      <span>إظهار رقم الهاتف للحوالات في شريط الأخبار</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={localShop.showTickerLocation !== false}
+                        onChange={(e) => handleShopFieldChange('showTickerLocation', e.target.checked)}
+                        className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                      />
+                      <span>إظهار عنوان المحل في شريط الأخبار</span>
+                    </label>
+                  </div>
+
+                  {/* 7. Ticker Speed Selector */}
                   <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-bold text-slate-800">
@@ -3566,18 +3752,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           key={sp.val}
                           type="button"
                           onClick={() => {
-                            const updated = { ...localShop, tickerSpeedSeconds: sp.val };
-                            setLocalShop(updated);
-                            setShopInfo(updated);
-                            isLocallyModifiedRef.current = false;
-                            setHasUnsavedChanges(false);
-                            onSaveSuccess(`تم ضبط سرعة شريط الأخبار إلى ${sp.val} ثانية وبثها لشاشة العرض`, {
-                              usdData: localUsd,
-                              currencies: localCurrencies,
-                              shopInfo: updated,
-                              historyLogs: historyLogs || []
-                            });
-                            showSavedFeedback(`تم ضبط سرعة الشريط إلى ${sp.val} ثانية`);
+                            saveInstantShopPatch(
+                              { tickerSpeedSeconds: sp.val },
+                              `تم ضبط سرعة شريط الأخبار إلى ${sp.val} ثانية وبثها لشاشة العرض`,
+                              `تم ضبط سرعة الشريط إلى ${sp.val} ثانية`
+                            );
                           }}
                           className={`py-2 px-2 text-xs font-bold rounded-lg border transition cursor-pointer ${
                             (localShop.tickerSpeedSeconds || 55) === sp.val
@@ -3590,51 +3769,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                       ))}
                     </div>
                   </div>
-                </div>
-
-                {/* News Ticker Toggle Card */}
-                <div className="p-4 rounded-xl border-2 transition-all flex items-center justify-between gap-4 bg-slate-50 border-slate-200">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold transition ${localShop.showTicker !== false ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
-                      <Megaphone className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-black text-slate-900">
-                        تفعيل وإظهار شريط الأخبار والتنويهات المتحرك (Ticker)
-                      </h4>
-                      <p className="text-xs text-slate-500 font-bold">
-                        {localShop.showTicker !== false ? 'الشريط مفعل ويظهر أسفل شاشة العرض' : 'الشريط معطل ومخفي حالياً'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextVal = !(localShop.showTicker !== false);
-                      const updated = { ...localShop, showTicker: nextVal };
-                      setLocalShop(updated);
-                      setShopInfo(updated);
-                      isLocallyModifiedRef.current = false;
-                      setHasUnsavedChanges(false);
-                      onSaveSuccess(nextVal ? 'تم تفعيل شريط الأخبار وبثه للشاشة' : 'تم إخفاء شريط الأخبار بنجاح', {
-                        usdData: localUsd,
-                        currencies: localCurrencies,
-                        shopInfo: updated,
-                        historyLogs: historyLogs || []
-                      });
-                      showSavedFeedback(nextVal ? 'تم تفعيل شريط الأخبار' : 'تم إخفاء شريط الأخبار');
-                    }}
-                    className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      localShop.showTicker !== false ? 'bg-[#008751]' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                        localShop.showTicker !== false ? '-translate-x-7' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
@@ -3692,22 +3826,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         {/* ========================================================================= */}
         {activeTab === 'users' && currentUser && (
           <UsersManagementTab
+            key={activeBranchSlug}
             users={users}
             currentUser={currentUser}
-            onUpdateUsers={(updatedList) => {
+            onUpdateUsers={async (updatedList) => {
+              usersRef.current = updatedList;
               if (setUsers) {
                 setUsers(updatedList);
               }
-              onSaveSuccess('تم تحديث بيانات وصلاحيات المستخدمين بنجاح', {
-                usdData: localUsd,
-                currencies: localCurrencies,
-                shopInfo: localShop,
-                historyLogs: historyLogs || [],
-                users: updatedList
-              });
-            }}
-            onSaveToBackend={() => {
-              handleSaveAll('تم حفظ وتحديث بيانات المستخدمين على السيرفر المركزي');
+              await handleSaveAll('تم حفظ وتحديث بيانات وصلاحيات المستخدمين بنجاح', undefined, updatedList);
             }}
           />
         )}
@@ -3729,23 +3856,61 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         {/* ========================================================================= */}
         {activeTab === 'network' && (
           <NetworkSettingsTab
+            key={activeBranchSlug}
             shopInfo={localShop}
-            onUpdateShopInfo={async (updated) => {
-              setLocalShop((prev) => ({ ...prev, ...updated }));
-              setShopInfo((prev) => ({ ...prev, ...updated }));
-              setHasUnsavedChanges(true);
-              await handleSaveAll('تم حفظ وتفعيل إعدادات الشبكة والدومين بنجاح');
+            savedCounter={networkSaveTick}
+            onDraftChange={(patch) => {
+              updateShopDraft(patch, true);
             }}
+            onUpdateShopInfo={async (updated) => {
+              const nextShop: ShopInfo = { ...localShopRef.current, ...updated };
+              localShopRef.current = nextShop;
+              markLocalModified(true);
+              setLocalShop(nextShop);
+              setShopInfo(nextShop);
+              return await handleSaveAll('تم حفظ وتفعيل إعدادات الشبكة والدومين بنجاح', nextShop);
+            }}
+          />
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 9: FULLSCREEN COMMERCIAL ADS (TV APK 100% TAKEOVER)                    */}
+        {/* ========================================================================= */}
+        {activeTab === 'ads' && (
+          <CommercialAdsTab
+            key={activeBranchSlug}
+            shopInfo={localShop}
+            savedCounter={networkSaveTick}
+            setShopInfo={(valOrUpdater) => {
+              const nextShop = typeof valOrUpdater === 'function'
+                ? valOrUpdater(localShopRef.current)
+                : valOrUpdater;
+              localShopRef.current = nextShop;
+              markLocalModified(true);
+              setLocalShop(nextShop);
+              setShopInfo(nextShop);
+            }}
+            onSaveSuccess={async (msg, override) => {
+              const targetShop = override?.shopInfo
+                ? { ...localShopRef.current, ...override.shopInfo }
+                : localShopRef.current;
+              localShopRef.current = targetShop;
+              setLocalShop(targetShop);
+              return await handleSaveAll(msg, targetShop);
+            }}
+            addHistoryLog={addHistoryLog}
+            onPreviewAd={onPreviewAd}
           />
         )}
 
               </main>
 
-              {/* STICKY BOTTOM SAVE NOTICE */}
-              <div className="bg-white border-t border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between shadow-xs shrink-0">
-                <div className="flex items-center gap-2.5">
-                  <div className={`w-3 h-3 rounded-full shrink-0 ${isSaving ? 'bg-blue-500 animate-spin' : hasUnsavedChanges ? 'bg-amber-400 animate-ping' : 'bg-emerald-500'}`}></div>
-                  <span className="text-xs font-bold text-slate-700">
+              {/* FIXED PERMANENT BOTTOM SAVE BAR (شريط الحفظ الثابت عند التعديل أو داخل التبويبات الفرعية) */}
+              {(activeTab !== 'settings' || hasUnsavedChanges) && (
+              <div className="sticky bottom-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-4 sm:px-6 py-3 flex items-center justify-between shadow-[0_-4px_25px_rgba(0,0,0,0.09)] shrink-0 select-none">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className={`w-3.5 h-3.5 rounded-full shrink-0 ${isSaving ? 'bg-blue-500 animate-spin' : hasUnsavedChanges ? 'bg-amber-400 animate-ping' : 'bg-emerald-500'}`}></div>
+                  <span className="text-xs font-bold text-slate-700 truncate">
                     {isSaving ? (
                       <span className="text-blue-700 font-black">جاري الحفظ والتطبيق على قاعدة البيانات والشاشات...</span>
                     ) : hasUnsavedChanges ? (
@@ -3760,7 +3925,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   type="button"
                   disabled={isSaving}
                   onClick={() => handleSaveAll()}
-                  className={`px-6 py-2.5 text-white rounded-xl font-black text-xs sm:text-sm shadow-md flex items-center gap-2 transition active:scale-95 cursor-pointer select-none ${
+                  className={`px-6 sm:px-7 py-2.5 text-white rounded-xl font-black text-xs sm:text-sm shadow-md flex items-center gap-2 transition active:scale-95 cursor-pointer select-none shrink-0 ${
                     isSaving
                       ? 'bg-slate-400 cursor-not-allowed'
                       : hasUnsavedChanges
@@ -3773,6 +3938,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <span>{isSaving ? 'جاري الحفظ والتطبيق...' : 'حفظ وتطبيق'}</span>
                 </button>
               </div>
+              )}
         </div>
       </div>
 
@@ -3861,7 +4027,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 overflow-y-auto space-y-6">
+            <div className="p-6 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-6">
               {/* List of current branches */}
               <div>
                 <h4 className="text-xs font-black text-slate-500 uppercase tracking-wider mb-2.5">
@@ -3913,7 +4079,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const url = `${window.location.origin}/?branch=${b.slug}`;
+                              const url = `${window.location.origin}/display?branch=${encodeURIComponent(b.slug)}`;
                               navigator.clipboard.writeText(url);
                               setCopiedBranchSlug(b.slug);
                               setTimeout(() => setCopiedBranchSlug(null), 2500);

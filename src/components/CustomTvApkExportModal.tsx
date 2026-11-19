@@ -55,12 +55,12 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
   const [successInfo, setSuccessInfo] = useState<{ filename: string; size: string } | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
 
-  // Compute canonical domain and origin for display URLs
+  // Compute canonical HTTP domain and origin for display URLs
   const customDomain = shopInfo?.customDomain || 'ataarates.net';
-  const customPort = shopInfo?.serverPort || 8844;
-  const isHttps = shopInfo?.enableHttps !== false;
-  const protocol = isHttps ? 'https' : 'http';
-  const portSuffix = (customPort === 80 && !isHttps) || (customPort === 443 && isHttps) ? '' : `:${customPort}`;
+  const rawPort = shopInfo?.serverPort;
+  const customPort = !rawPort || rawPort === 443 ? 80 : rawPort;
+  const protocol = 'http';
+  const portSuffix = customPort === 80 ? '' : `:${customPort}`;
   const canonicalDomainUrl = `${protocol}://${customDomain}${portSuffix}`;
 
   // Fetch registered branches on open
@@ -82,10 +82,10 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
 
     fetchBranches();
 
-    // Default initial URL: use provided initialUrl or https://ataarates.net:8844/#display?branch=...
+    // Default initial URL: use provided initialUrl or http://ataarates.net/display?branch=...
     const initialSlug = defaultBranchSlug || 'main';
     setSelectedBranch(initialSlug);
-    setDisplayUrl(initialUrl || `${canonicalDomainUrl}/#display?branch=${initialSlug}`);
+    setDisplayUrl(initialUrl || `${canonicalDomainUrl}/display?branch=${encodeURIComponent(initialSlug)}`);
     setErrorMessage(null);
     setSuccessInfo(null);
     setCurrentStep(0);
@@ -97,7 +97,7 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
   const handleSelectBranch = (slug: string) => {
     setSelectedBranch(slug);
     setIsGenericMode(false);
-    setDisplayUrl(`${canonicalDomainUrl}/#display?branch=${slug}`);
+    setDisplayUrl(`${canonicalDomainUrl}/display?branch=${encodeURIComponent(slug)}`);
   };
 
   const handleToggleGeneric = () => {
@@ -132,7 +132,7 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
         }
 
         if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-          finalUrl = 'https://' + finalUrl;
+          finalUrl = `${protocol}://` + finalUrl;
           setDisplayUrl(finalUrl);
         }
 
@@ -159,37 +159,44 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
 
       let downloadSucceeded = false;
 
-      // 1. Try server download endpoint first (if available and not returning 404)
-      const serverEndpoint = `${baseUrl}/api/system/download-android-tv-apk${
-        !isGenericMode 
-          ? `?url=${encodeURIComponent(finalUrl)}&branch=${encodeURIComponent(finalSlug)}&branchName=${encodeURIComponent(finalBranchName)}&company=${encodeURIComponent(companyName)}`
-          : ''
-      }`;
+      // 1. Try server download endpoint candidates (both configured baseUrl and relative origin)
+      const queryParams = !isGenericMode 
+        ? `?url=${encodeURIComponent(finalUrl)}&branch=${encodeURIComponent(finalSlug)}&branchName=${encodeURIComponent(finalBranchName)}&company=${encodeURIComponent(companyName)}`
+        : '';
 
-      try {
-        const res = await fetch(serverEndpoint);
-        if (res.ok) {
-          const contentType = res.headers.get('content-type') || '';
-          if (!contentType.includes('text/html')) {
-            const blob = await res.blob();
-            if (blob.size > 100000) {
-              setCurrentStep(3);
-              const objectUrl = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = objectUrl;
-              a.download = expectedFilename;
-              document.body.appendChild(a);
-              a.click();
-              setTimeout(() => {
-                document.body.removeChild(a);
-                URL.revokeObjectURL(objectUrl);
-              }, 1000);
-              downloadSucceeded = true;
+      const serverCandidates = [
+        baseUrl ? `${baseUrl}/api/system/download-android-tv-apk${queryParams}` : '',
+        `/api/system/download-android-tv-apk${queryParams}`
+      ].filter(Boolean);
+
+      for (const serverEndpoint of serverCandidates) {
+        if (downloadSucceeded) break;
+        try {
+          const res = await fetch(serverEndpoint);
+          if (res.ok) {
+            const contentType = res.headers.get('content-type') || '';
+            if (!contentType.includes('text/html')) {
+              const blob = await res.blob();
+              if (blob.size > 10000) {
+                setCurrentStep(3);
+                const objectUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = objectUrl;
+                a.download = expectedFilename;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                  document.body.removeChild(a);
+                  URL.revokeObjectURL(objectUrl);
+                }, 1000);
+                downloadSucceeded = true;
+                break;
+              }
             }
           }
+        } catch (e) {
+          console.warn('[Server APK Export]: Endpoint not reachable, checking fallback...', serverEndpoint);
         }
-      } catch (e) {
-        console.warn('[Server APK Export]: Endpoint not reachable, falling back to client-side injection engine...', e);
       }
 
       // 2. If server returned 404 or failed, seamlessly execute in-browser APK Injection Engine
@@ -213,7 +220,7 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
               const ct = res.headers.get('content-type') || '';
               if (!ct.includes('text/html')) {
                 const ab = await res.arrayBuffer();
-                if (ab.byteLength > 100000) {
+                if (ab.byteLength > 10000) {
                   baseBytes = new Uint8Array(ab);
                   break;
                 }
@@ -342,12 +349,12 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
                   dir="ltr"
                   value={displayUrl}
                   onChange={(e) => setDisplayUrl(e.target.value)}
-                  placeholder="https://ataarates.net:8844/#display?branch=najaf"
+                  placeholder={`${canonicalDomainUrl}/display?branch=najaf-7697`}
                   disabled={isBuilding}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm font-mono text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 transition shadow-inner"
                 />
                 <span className="text-[11px] text-slate-600 block">
-                  مثال: <code className="bg-slate-100 px-1.5 py-0.5 rounded text-sky-700 font-bold">https://ataarates.net:8844/#display?branch=najaf</code>
+                  تطبيق الـ APK معزول تماماً ويعمل مباشرة سواء كتبت الدومين فقط (<code className="bg-slate-100 px-1 py-0.5 rounded text-sky-700 font-bold" dir="ltr">{canonicalDomainUrl}</code>) أو رابط الشاشة الكامل.
                 </span>
               </div>
             ) : (
@@ -426,7 +433,7 @@ export const CustomTvApkExportModal: React.FC<CustomTvApkExportModalProps> = ({
               <div className="space-y-1.5 text-xs text-slate-600">
                 <div className={`flex items-center gap-2 ${currentStep >= 1 ? 'text-emerald-700 font-bold' : ''}`}>
                   {currentStep > 1 ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />}
-                  <span>1. فحص الرابط والتأكد من توافق HTTPS والدومين</span>
+                  <span>1. فحص الرابط والتأكد من توافق HTTP والدومين</span>
                 </div>
                 <div className={`flex items-center gap-2 ${currentStep >= 2 ? 'text-emerald-700 font-bold' : ''}`}>
                   {currentStep > 2 ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : currentStep === 2 ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" /> : <div className="w-3.5 h-3.5 rounded-full border border-slate-300" />}

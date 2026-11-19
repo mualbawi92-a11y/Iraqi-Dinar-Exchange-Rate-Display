@@ -1,13 +1,27 @@
-const CACHE = "ataa-v83-shell";
+const CACHE = "ataa-v95-shell";
+const PRECACHE_ASSETS = [
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+  "/icons/icon-maskable-512.png",
+  "/apple-touch-icon.png",
+  "/icons/admin-icon-192.png",
+  "/icons/admin-icon-512.png",
+  "/icons/admin-icon-maskable-512.png",
+  "/icons/admin-apple-touch-icon.png"
+];
 
 self.addEventListener("install", event => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    caches.open(CACHE)
+      .then(cache => cache.addAll(PRECACHE_ASSETS).catch(() => {}))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -15,22 +29,40 @@ self.addEventListener("activate", event => {
 self.addEventListener("fetch", event => {
   const req = event.request;
   if (req.method !== "GET") return;
+  if (req.headers.has("range")) return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API/state/SSE traffic: the display must always read the
-  // current central database, not an old TV/WebView response.
-  if (url.pathname.startsWith("/api/")) return;
+  // Never intercept API/state/SSE, manifest endpoints, or video/image uploads
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/uploads/") ||
+    url.pathname === "/manifest.json" ||
+    url.pathname.endsWith("/manifest.json")
+  ) {
+    return;
+  }
 
-  // Network-first for the app shell. If the network is unavailable, use
-  // an already cached shell as a fallback.
+  // Always pass navigation requests straight to network first without cross-caching HTML
+  if (req.mode === "navigate") {
+    event.respondWith(
+      fetch(req).catch(() =>
+        caches.match(req).then(cached => cached || new Response("Offline", { status: 503, statusText: "Offline" }))
+      )
+    );
+    return;
+  }
+
+  // Network-first for static shell assets. Only cache complete HTTP 200 responses.
   event.respondWith(
     fetch(req).then(res => {
-      if (res.ok) {
+      if (res.ok && res.status === 200) {
         const copy = res.clone();
         caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
       }
       return res;
-    }).catch(() => caches.match(req))
+    }).catch(() =>
+      caches.match(req).then(cached => cached || new Response("Offline", { status: 503, statusText: "Offline" }))
+    )
   );
 });

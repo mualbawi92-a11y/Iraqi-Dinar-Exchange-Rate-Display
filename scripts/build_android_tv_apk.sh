@@ -9,15 +9,28 @@ BIN_DIR="$APP_DIR/bin"
 GEN_DIR="$APP_DIR/gen"
 CLASSES_DIR="$BIN_DIR/classes"
 
-rm -rf "$BIN_DIR" "$GEN_DIR"
+rm -rf "$BIN_DIR" "$GEN_DIR" "$APP_DIR/assets/www"
 mkdir -p "$GEN_DIR" "$BIN_DIR" "$CLASSES_DIR" "$APP_DIR/assets/www" public
 
 echo "[0/7] Syncing web display board frontend to APK assets..."
+echo "Building latest frontend dist..."
+npm run build
+
 if [ -d "dist/assets" ]; then
     cp dist/index.html "$APP_DIR/assets/www/"
-    cp -r dist/assets "$APP_DIR/assets/www/"
+    mkdir -p "$APP_DIR/assets/www/assets"
+    cp dist/assets/*.js dist/assets/*.css "$APP_DIR/assets/www/assets/" 2>/dev/null || true
+    rm -rf "$APP_DIR/assets/www/assets/aistudio" 2>/dev/null || true
     [ -d "dist/sounds" ] && cp -r dist/sounds "$APP_DIR/assets/www/" || true
 fi
+
+cat << 'EOF' > "$APP_DIR/assets/branch_config.json"
+{
+  "branchSlug": "main",
+  "branchName": "الفرع الرئيسي",
+  "companyName": "شركة عطاء الغري للصرافة"
+}
+EOF
 
 echo "[1/7] Generating R.java via aapt..."
 aapt package -f -m \
@@ -71,6 +84,9 @@ apksigner sign \
     --ks-key-alias ataarates_tv \
     --ks-pass pass:ataarates123 \
     --key-pass pass:ataarates123 \
+    --v1-signing-enabled true \
+    --v2-signing-enabled true \
+    --v3-signing-enabled true \
     --out "$OUTPUT_APK" \
     "$BIN_DIR/app.aligned.apk"
 

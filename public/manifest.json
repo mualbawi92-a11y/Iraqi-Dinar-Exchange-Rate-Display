@@ -1,9 +1,9 @@
 {
-  "id": "/",
+  "id": "/display",
   "name": "نظام أسعار الصرف - عطاء الغري",
   "short_name": "أسعار الصرف",
-  "description": "شاشة وبوابة أسعار الصرف والعملات الأجنبية المباشرة",
-  "start_url": "/",
+  "description": "نظام وشاشة عرض أسعار الصرف والعملات الأجنبية المباشرة",
+  "start_url": "/display",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
@@ -25,7 +25,7 @@
       "purpose": "any"
     },
     {
-      "src": "/app-icon.png",
+      "src": "/icons/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

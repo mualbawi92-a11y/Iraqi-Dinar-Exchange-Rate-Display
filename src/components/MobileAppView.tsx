@@ -68,6 +68,10 @@ import { applySettingsToAllBranches } from '../utils/api';
 import { AddCurrencyModal } from './AddCurrencyModal';
 import { QuickEditModal } from './QuickEditModal';
 import QRCode from 'qrcode';
+import { CommercialAdsTab } from './CommercialAdsTab';
+import { CommercialAdItem } from '../types';
+import { TvLiveDisplayBoard } from './TvLiveDisplayBoard';
+import { SettingsHubView, SettingsHubDestination } from './SettingsHubView';
 
 export type MobileScreenId = 
   | 'menu'          // Screen 1: لوحة التحكم (القائمة الرئيسية)
@@ -75,6 +79,7 @@ export type MobileScreenId =
   | 'usd'           // Screen 3: سعر صرف الدولار
   | 'shop'          // Screen 4: بيانات الشركة والفرع
   | 'typography'    // Screen 5: تخصيص الخط والمظهر
+  | 'ads'           // Screen: إعلانات الشاشة الكاملة (APK TV)
   | 'users'         // Screen 6: المستخدمين والصلاحيات
   | 'companies'     // Screen 7: إدارة الشركات والفروع
   | 'logs'          // Screen 8: سجل التعديلات
@@ -105,6 +110,8 @@ interface MobileAppViewProps {
   activeBranch: string;
   onSwitchBranch: (slug: string) => void;
   onToggleDesktopMode?: () => void;
+  onPreviewAd?: (ad: CommercialAdItem) => void;
+  onDirtyStateChange?: (isDirty: boolean) => void;
 }
 
 export const MobileAppView: React.FC<MobileAppViewProps> = ({
@@ -130,11 +137,38 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   activeBranch,
   onSwitchBranch,
   onToggleDesktopMode,
+  onPreviewAd,
+  onDirtyStateChange,
 }) => {
   // Navigation State - الرئيسية هي لوحة التحكم بشكل افتراضي
   const [currentScreen, setCurrentScreen] = useState<MobileScreenId>('menu');
   const [activeBottomTab, setActiveBottomTab] = useState<'home' | 'usd' | 'currencies' | 'display' | 'more'>('home');
   const [isMoreDrawerOpen, setIsMoreDrawerOpen] = useState(false);
+  const mainScrollRef = React.useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [currentScreen]);
+
+  const isStandaloneMobile = useMemo(() => {
+    if (typeof window === 'undefined' || window.innerWidth >= 768) return false;
+    return Boolean(
+      (window.navigator as any).standalone === true ||
+      window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+      window.matchMedia?.('(display-mode: fullscreen)')?.matches === true ||
+      window.matchMedia?.('(display-mode: minimal-ui)')?.matches === true ||
+      document.referrer?.startsWith('android-app://')
+    );
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.body.style.backgroundColor = '#f1f5f9';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', '#004d2e');
+  }, []);
 
   // Search & Filter States
   const [currencySearch, setCurrencySearch] = useState('');
@@ -142,6 +176,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const [userBranchFilter, setUserBranchFilter] = useState('all');
   const [logFilterDays, setLogFilterDays] = useState('7');
   const [logFilterAction, setLogFilterAction] = useState('all');
+
+  // Single USD exchange rate for dynamic conversions
+  const usdBuySingle = (usdData.buy100 || 154000) / 100;
+  const usdSellSingle = (usdData.sell100 || 154500) / 100;
 
   // Modals inside mobile view
   const [isAddCurrencyModalOpen, setIsAddCurrencyModalOpen] = useState(false);
@@ -151,8 +189,14 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
   const openEditCurrencyModal = (c: CurrencyItem) => {
     setEditingCurrency(c);
-    setMobileBuyStr(c.buyPrice !== undefined ? formatPreciseNumber(c.buyPrice) : '');
-    setMobileSellStr(c.sellPrice !== undefined ? formatPreciseNumber(c.sellPrice) : '');
+    const bUsd = c.buyPriceUsd !== undefined && c.buyPriceUsd > 0
+      ? c.buyPriceUsd 
+      : (usdBuySingle > 0 && c.buyPrice ? (c.buyPrice >= 1 ? Number((c.buyPrice / usdBuySingle).toFixed(4)) : Number((c.buyPrice / usdBuySingle).toFixed(12))) : 0);
+    const sUsd = c.sellPriceUsd !== undefined && c.sellPriceUsd > 0
+      ? c.sellPriceUsd 
+      : (usdSellSingle > 0 && c.sellPrice ? (c.sellPrice >= 1 ? Number((c.sellPrice / usdSellSingle).toFixed(4)) : Number((c.sellPrice / usdSellSingle).toFixed(12))) : 0);
+    setMobileBuyStr(bUsd > 0 ? formatPreciseNumber(bUsd) : '');
+    setMobileSellStr(sUsd > 0 ? formatPreciseNumber(sUsd) : '');
   };
 
   // Local Form States
@@ -172,6 +216,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const [shopLocation, setShopLocation] = useState<string>(shopInfo.location || '');
   const [shopPhone, setShopPhone] = useState<string>(shopInfo.phone || '');
   const [shopTicker, setShopTicker] = useState<string>(shopInfo.tickerText || '');
+  const isEditingShopRef = React.useRef(false);
 
   // Typography Form State
   const [appLanguage, setAppLanguage] = useState<string>('ar');
@@ -181,9 +226,17 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const [primaryColor, setPrimaryColor] = useState<string>('emerald');
   const [tableRowHeightPx, setTableRowHeightPx] = useState<number>(() => shopInfo.tableRowHeightPx || 42);
   const [isApplyingToAll, setIsApplyingToAll] = useState<boolean>(false);
+  const isEditingTypographyRef = React.useRef(false);
+  const [isSavingMobile, setIsSavingMobile] = useState<boolean>(false);
 
   // Branches list
-  const [branchesList, setBranchesList] = useState<any[]>([]);
+  const [branchesList, setBranchesList] = useState<any[]>([
+    { slug: 'main', name: 'الفرع الرئيسي', subtitle: 'شركة عطاء الغري للصرافة' },
+    { slug: 'najaf', name: 'شركة الغري للصرافة', subtitle: 'النجف الأشرف - حي السلام' },
+    { slug: 'muthanna', name: 'فرع المثنى', subtitle: 'حي المثنى' },
+    { slug: 'kufa', name: 'فرع الكوفة', subtitle: 'الكوفة - السوق المركزي' }
+  ]);
+  const [isBranchSelectorModalOpen, setIsBranchSelectorModalOpen] = useState(false);
   const [isAddBranchModalOpen, setIsAddBranchModalOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
 
@@ -254,17 +307,40 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
     }
   }, [usdData]);
 
+  // Reset dirty flags and currency drafts when switching branch
   useEffect(() => {
-    setShopName(shopInfo.name || '');
-    setShopSubTitle(shopInfo.subTitle || '');
-    setShopLocation(shopInfo.location || '');
-    setShopPhone(shopInfo.phone || '');
-    setShopTicker(shopInfo.tickerText || '');
-    setFontFamily(shopInfo.fontFamily || 'cairo');
-    setFontSize(shopInfo.fontSize || 'normal');
-    setSelectedTheme(shopInfo.theme || 'white');
-    if (shopInfo.tableRowHeightPx) {
-      setTableRowHeightPx(shopInfo.tableRowHeightPx);
+    isEditingUsdRef.current = false;
+    isEditingShopRef.current = false;
+    isEditingTypographyRef.current = false;
+    setCurrencyDrafts({});
+    setHasUnsavedCurrencyChanges(false);
+    onDirtyStateChange?.(false);
+  }, [activeBranch, onDirtyStateChange]);
+
+  useEffect(() => {
+    return () => { onDirtyStateChange?.(false); };
+  }, [onDirtyStateChange]);
+
+  const notifyDirty = () => {
+    const dirty = isEditingUsdRef.current || isEditingShopRef.current || isEditingTypographyRef.current || hasUnsavedCurrencyChanges;
+    onDirtyStateChange?.(dirty);
+  };
+
+  useEffect(() => {
+    if (!isEditingShopRef.current) {
+      setShopName(shopInfo.name || '');
+      setShopSubTitle(shopInfo.subTitle || '');
+      setShopLocation(shopInfo.location || '');
+      setShopPhone(shopInfo.phone || '');
+      setShopTicker(shopInfo.tickerText || '');
+    }
+    if (!isEditingTypographyRef.current) {
+      setFontFamily(shopInfo.fontFamily || 'cairo');
+      setFontSize(shopInfo.fontSize || 'normal');
+      setSelectedTheme(shopInfo.theme || 'white');
+      if (shopInfo.tableRowHeightPx) {
+        setTableRowHeightPx(shopInfo.tableRowHeightPx);
+      }
     }
   }, [shopInfo]);
 
@@ -284,13 +360,29 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
     fetchBranches();
   }, [activeBranch]);
 
-  // Generate QR Code for Screen 10
+  // Active Branch Name helper
+  const activeBranchName = useMemo(() => {
+    const found = branchesList.find(b => b.slug === activeBranch);
+    if (found && found.name) return found.name;
+    if (activeBranch === 'main') return 'الفرع الرئيسي';
+    if (activeBranch === 'najaf') return 'شركة الغري للصرافة';
+    if (activeBranch === 'muthanna') return 'فرع المثنى';
+    if (activeBranch === 'kufa') return 'فرع الكوفة';
+    return activeBranch ? `فرع ${activeBranch}` : 'الفرع الرئيسي';
+  }, [branchesList, activeBranch]);
+
+  // Generate Independent Mobile Price Screen URL
   const activeDisplayUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'https://ataarates.net';
+    const branchSlug = activeBranch || 'main';
+    const customDisplay = shopInfo?.customWebAppDisplayUrl?.trim();
+    const targetBranch = (shopInfo?.selectedLinkBranch || 'main').trim();
+    if (customDisplay && branchSlug === targetBranch) {
+      return customDisplay;
+    }
+    if (typeof window === 'undefined') return `http://ataarates.net/display?branch=${encodeURIComponent(branchSlug)}`;
     const origin = window.location.origin;
-    const branchParam = activeBranch ? `&branch=${encodeURIComponent(activeBranch)}` : '';
-    return `${origin}/?display=true${branchParam}#display`;
-  }, [activeBranch]);
+    return `${origin}/display?branch=${encodeURIComponent(branchSlug)}`;
+  }, [activeBranch, shopInfo?.customWebAppDisplayUrl, shopInfo?.selectedLinkBranch]);
 
   useEffect(() => {
     if (currentScreen === 'links' || currentScreen === 'menu') {
@@ -328,6 +420,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
     usd: 'سعر صرف الدولار',
     shop: 'بيانات الشركة والفرع',
     typography: 'تخصيص الخط والمظهر',
+    ads: 'إعلانات الشاشة الكاملة (APK TV)',
     users: 'المستخدمين والصلاحيات',
     companies: 'إدارة الشركات',
     logs: 'سجل التعديلات',
@@ -371,7 +464,8 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
   // Handle Save USD
   const handleSaveUsd = async () => {
-    isEditingUsdRef.current = false;
+    if (isSavingMobile) return;
+    setIsSavingMobile(true);
     const bNum = parseFloat(toEnglishDigits(usdBuyStr)) || 0;
     const sNum = parseFloat(toEnglishDigits(usdSellStr)) || 0;
     const updatedUsd = {
@@ -382,39 +476,87 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       lastUpdated: getCurrentTimeArabic()
     };
     setUsdData(updatedUsd);
-    addHistoryLog('تعديل سعر عملة', `تم تعديل سعر صرف الدولار: شراء ${bNum} د.ع - بيع ${sNum} د.ع`);
-    await onSaveSuccess('تم حفظ سعر صرف الدولار بنجاح ✅', { usdData: updatedUsd });
-    setCurrentScreen('menu');
+
+    const newUsdBuySingle = bNum / 100;
+    const newUsdSellSingle = sNum / 100;
+
+    // Automatically recalculate foreign currencies against the new USD/IQD rate!
+    const recalculatedCurrencies = currencies.map(c => {
+      const bUsd = c.buyPriceUsd ?? (newUsdBuySingle > 0 ? (c.buyPrice >= 1 ? Number((c.buyPrice / newUsdBuySingle).toFixed(4)) : Number((c.buyPrice / newUsdBuySingle).toFixed(12))) : 0);
+      const sUsd = c.sellPriceUsd ?? (newUsdSellSingle > 0 ? (c.sellPrice >= 1 ? Number((c.sellPrice / newUsdSellSingle).toFixed(4)) : Number((c.sellPrice / newUsdSellSingle).toFixed(12))) : 0);
+      const newBuyIqd = bUsd > 0 && newUsdBuySingle > 0 ? (bUsd >= 1 ? Math.round(bUsd * newUsdBuySingle) : Number((bUsd * newUsdBuySingle).toFixed(12))) : c.buyPrice;
+      const newSellIqd = sUsd > 0 && newUsdSellSingle > 0 ? (sUsd >= 1 ? Math.round(sUsd * newUsdSellSingle) : Number((sUsd * newUsdSellSingle).toFixed(12))) : c.sellPrice;
+      return {
+        ...c,
+        buyPriceUsd: bUsd,
+        sellPriceUsd: sUsd,
+        buyPrice: newBuyIqd,
+        sellPrice: newSellIqd,
+        lastUpdated: getCurrentTimeArabic()
+      };
+    });
+    setCurrencies(recalculatedCurrencies);
+
+    addHistoryLog('تعديل سعر عملة', `تم تعديل سعر صرف الدولار: شراء ${bNum} د.ع - بيع ${sNum} د.ع واحتساب العملات تلقائياً`);
+    try {
+      const res = await onSaveSuccess('تم حفظ سعر صرف الدولار وإعادة احتساب جميع العملات بنجاح ✅', { usdData: updatedUsd, currencies: recalculatedCurrencies });
+      if (res !== false) {
+        isEditingUsdRef.current = false;
+        notifyDirty();
+        setCurrentScreen('menu');
+      }
+    } finally {
+      setIsSavingMobile(false);
+    }
   };
 
-  // Direct Inline Currency Editing Handlers
-  const handleCurrencyInputChange = (id: string, field: 'buyPrice' | 'sellPrice', value: string) => {
+  // Direct Inline Currency Editing Handlers (Now in USD $)
+  const handleCurrencyInputChange = (id: string, field: 'buyUsd' | 'sellUsd', value: string) => {
     setCurrencyDrafts(prev => ({ ...prev, [`${id}_${field}`]: value }));
     setHasUnsavedCurrencyChanges(true);
+    onDirtyStateChange?.(true);
   };
 
   const handleSaveAllCurrenciesDrafts = async () => {
+    if (isSavingMobile) return;
+    setIsSavingMobile(true);
     const updated = currencies.map(c => {
-      const buyDraft = currencyDrafts[`${c.id}_buy`];
-      const sellDraft = currencyDrafts[`${c.id}_sell`];
-      const newBuy = buyDraft !== undefined ? (parseFloat(toEnglishDigits(buyDraft)) || 0) : c.buyPrice;
-      const newSell = sellDraft !== undefined ? (parseFloat(toEnglishDigits(sellDraft)) || 0) : c.sellPrice;
+      const buyDraft = currencyDrafts[`${c.id}_buyUsd`];
+      const sellDraft = currencyDrafts[`${c.id}_sellUsd`];
+      const newBuyUsd = buyDraft !== undefined ? (parseFloat(toEnglishDigits(buyDraft)) || 0) : (c.buyPriceUsd ?? (usdBuySingle > 0 ? (c.buyPrice >= 1 ? Number((c.buyPrice / usdBuySingle).toFixed(4)) : Number((c.buyPrice / usdBuySingle).toFixed(12))) : 0));
+      const newSellUsd = sellDraft !== undefined ? (parseFloat(toEnglishDigits(sellDraft)) || 0) : (c.sellPriceUsd ?? (usdSellSingle > 0 ? (c.sellPrice >= 1 ? Number((c.sellPrice / usdSellSingle).toFixed(4)) : Number((c.sellPrice / usdSellSingle).toFixed(12))) : 0));
+
+      const newBuyIqd = newBuyUsd >= 1 ? Math.round(newBuyUsd * usdBuySingle) : Number((newBuyUsd * usdBuySingle).toFixed(12));
+      const newSellIqd = newSellUsd >= 1 ? Math.round(newSellUsd * usdSellSingle) : Number((newSellUsd * usdSellSingle).toFixed(12));
+
       return {
         ...c,
-        buyPrice: newBuy,
-        sellPrice: newSell,
+        buyPriceUsd: newBuyUsd,
+        sellPriceUsd: newSellUsd,
+        buyPrice: newBuyIqd,
+        sellPrice: newSellIqd,
         lastUpdated: getCurrentTimeArabic()
       };
     });
     setCurrencies(updated);
     setCurrencyDrafts({});
-    setHasUnsavedCurrencyChanges(false);
-    addHistoryLog('تعديل أسعار العملات', 'تم تحديث أسعار العملات الأجنبية مباشرة من شاشة الموبايل');
-    await onSaveSuccess('تم حفظ وتحديث أسعار العملات بنجاح ✅', { currencies: updated });
+    addHistoryLog('تعديل أسعار العملات', 'تم تحديث أسعار العملات بالدولار ($) واحتساب المعادل بالدينار العراقي بنجاح');
+    try {
+      const res = await onSaveSuccess('تم حفظ وتحديث أسعار العملات بنجاح ✅', { currencies: updated });
+      if (res !== false) {
+        setHasUnsavedCurrencyChanges(false);
+        const dirty = isEditingUsdRef.current || isEditingShopRef.current || isEditingTypographyRef.current;
+        onDirtyStateChange?.(dirty);
+      }
+    } finally {
+      setIsSavingMobile(false);
+    }
   };
 
   // Handle Save Shop Info
   const handleSaveShop = async () => {
+    if (isSavingMobile) return;
+    setIsSavingMobile(true);
     const updatedShop = {
       ...shopInfo,
       name: shopName.trim() || shopInfo.name,
@@ -425,23 +567,41 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
     };
     setShopInfo(updatedShop);
     addHistoryLog('تعديل بيانات الشركة', `تم تحديث بيانات الشركة والفرع (${updatedShop.name})`);
-    await onSaveSuccess('تم حفظ بيانات الشركة والفرع بنجاح ✅', { shopInfo: updatedShop });
-    setCurrentScreen('menu');
+    try {
+      const res = await onSaveSuccess('تم حفظ بيانات الشركة والفرع بنجاح ✅', { shopInfo: updatedShop });
+      if (res !== false) {
+        isEditingShopRef.current = false;
+        notifyDirty();
+        setCurrentScreen('menu');
+      }
+    } finally {
+      setIsSavingMobile(false);
+    }
   };
 
   // Handle Save Typography & Appearance
   const handleSaveTypography = async () => {
+    if (isSavingMobile) return;
+    setIsSavingMobile(true);
     const updatedShop: ShopInfo = {
       ...shopInfo,
       fontFamily: fontFamily as any,
       fontSize: fontSize as any,
       theme: selectedTheme as any,
-      tableRowHeightPx: tableRowHeightPx || 42
+      tableRowHeightPx: tableRowHeightPx || 42,
     };
     setShopInfo(updatedShop);
     addHistoryLog('تعديل المظهر', `تم تحديث نمط العرض والثيم (${selectedTheme})، الخط (${fontFamily})، وتباعد الأسطر (${tableRowHeightPx}px)`);
-    await onSaveSuccess('تم حفظ إعدادات الخط والمظهر بنجاح ✅', { shopInfo: updatedShop });
-    setCurrentScreen('menu');
+    try {
+      const res = await onSaveSuccess('تم حفظ إعدادات الخط والمظهر بنجاح ✅', { shopInfo: updatedShop });
+      if (res !== false) {
+        isEditingTypographyRef.current = false;
+        notifyDirty();
+        setCurrentScreen('menu');
+      }
+    } finally {
+      setIsSavingMobile(false);
+    }
   };
 
   // Handle Apply Typography & Appearance to All Companies
@@ -453,7 +613,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       fontFamily: fontFamily as any,
       fontSize: fontSize as any,
       theme: selectedTheme as any,
-      tableRowHeightPx: tableRowHeightPx || 42
+      tableRowHeightPx: tableRowHeightPx || 42,
     };
     setShopInfo(updatedShop);
     try {
@@ -620,14 +780,23 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   };
 
   return (
-    <div className="w-full min-h-screen bg-slate-900/5 sm:bg-slate-200 flex justify-center items-start overflow-x-hidden">
-      <div className="w-full max-w-[480px] min-h-screen bg-[#f3f4f6] text-slate-800 dir-rtl font-fam-cairo flex flex-col justify-between select-none relative pb-16 shadow-2xl sm:border-x sm:border-slate-300">
+    <div className="w-full h-full max-h-full bg-[#f1f5f9] text-slate-800 dir-rtl font-fam-cairo flex flex-col select-none relative overflow-hidden">
+      <div className="w-full max-w-6xl mx-auto h-full max-h-full bg-[#f8fafc] flex flex-col relative shadow-sm border-x border-slate-200/80 overflow-hidden">
       
       {/* ========================================================================= */}
       {/* 1. TOP MOBILE HEADER (الأخضر الداكن المعتمد في التصميم المرجعي)             */}
       {/* ========================================================================= */}
-      <header className="bg-[#004d2e] text-white px-4 pt-3 pb-3.5 sticky top-0 z-40 shadow-md">
-        <div className="flex items-center justify-between gap-3">
+      <header
+        style={{
+          paddingTop: isStandaloneMobile
+            ? 'max(calc(env(safe-area-inset-top, 0px) + 8px), 56px)'
+            : 'max(calc(env(safe-area-inset-top, 0px) + 8px), 12px)',
+          paddingLeft: 'max(env(safe-area-inset-left, 0px), 16px)',
+          paddingRight: 'max(env(safe-area-inset-right, 0px), 16px)',
+        }}
+        className="bg-[#004d2e] text-white px-4 sm:px-6 pb-3.5 shrink-0 z-40 shadow-md"
+      >
+        <div className="flex items-center justify-between gap-3 max-w-6xl mx-auto">
           
           {/* Right Icon Button (Back button on sub-screens, Hamburger on main menu) */}
           {currentScreen === 'menu' ? (
@@ -687,237 +856,102 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       </header>
 
       {/* ========================================================================= */}
-      {/* 2. SCREEN BODY CONTENT                                                    */}
+      {/* 1.1 BRANCH SELECTOR BAR (شريط اختيار وتبديل الفرع النشط في تطبيق الموبايل) */}
       {/* ========================================================================= */}
-      <main className="flex-1 p-3.5 sm:p-4 max-w-lg mx-auto w-full">
+      <div className="bg-[#003822] text-white px-3.5 sm:px-6 py-2.5 flex items-center justify-between border-b border-emerald-800 shadow-2xs shrink-0 z-30">
+        <div className="flex items-center justify-between gap-3 max-w-6xl mx-auto w-full">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0 text-emerald-300 shadow-2xs">
+              <Building2 className="w-4.5 h-4.5" />
+            </div>
+            <div className="min-w-0 text-right">
+              <div className="text-[10px] text-emerald-300 font-bold leading-none">الشركة / الفرع المحدّد:</div>
+              <div className="text-xs font-black text-white truncate mt-0.5 max-w-[240px]">{activeBranchName}</div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsBranchSelectorModalOpen(true)}
+            className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition cursor-pointer border border-emerald-400/40 shrink-0"
+          >
+            <span>اختيار الفرع</span>
+            <ArrowUpDown className="w-3.5 h-3.5 text-emerald-200" />
+          </button>
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 2. SCREEN BODY CONTENT (Scrollable area inside fixed viewport)            */}
+      {/* ========================================================================= */}
+      <main
+        ref={mainScrollRef}
+        className={
+          currentScreen === 'display'
+            ? 'flex-1 min-h-0 overflow-hidden flex flex-col p-0 max-w-6xl mx-auto w-full'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3.5 sm:p-6 pb-8 max-w-6xl mx-auto w-full'
+        }
+        style={currentScreen === 'display' ? undefined : { WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+      >
 
         {/* ----------------------------------------------------------------------- */}
-        {/* SCREEN 1: لوحة التحكم (Main Menu Dashboard)                              */}
+        {/* SCREEN 1: الإعدادات (Modern Grid Layout Settings Hub)                   */}
         {/* ----------------------------------------------------------------------- */}
         {currentScreen === 'menu' && (
-          <div className="space-y-2.5 animate-in fade-in duration-200">
-            
-            {/* Menu Item 0: شاشة العرض المباشرة بالموبايل (مرتبة وأنيقة) */}
-            <div 
-              onClick={() => { setCurrentScreen('display'); setActiveBottomTab('display'); }}
-              className="bg-gradient-to-r from-emerald-50 via-white to-emerald-50 rounded-2xl p-3.5 flex items-center justify-between border-2 border-emerald-500 shadow-xs hover:shadow-md active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#004d2e] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Monitor className="w-5 h-5 stroke-[2.5]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-[#004d2e]">شاشة العرض المباشرة (شاشة الموبايل)</h3>
-                    <span className="text-[9px] bg-emerald-600 text-white font-black px-1.5 py-0.5 rounded-full animate-pulse">مباشر</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">عرض الأسعار المباشرة بهيئة أنيقة ومرتبة للموبايل</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-emerald-600 shrink-0" />
-            </div>
-
-            {/* Menu Item 1: سعر صرف الدولار (USD) */}
-            <div 
-              onClick={() => {
-                if (!canPerform('canEditUsd')) {
-                  alert('عذراً! حسابك لا يمتلك صلاحية تعديل سعر صرف الدولار 🔒');
-                  return;
-                }
+          <SettingsHubView
+            usdData={usdData}
+            currenciesCount={currencies.length}
+            usersCount={users.length}
+            logsCount={historyLogs.length}
+            branchesCount={branchesList.length}
+            shopInfo={shopInfo}
+            activeBranchName={activeBranchName}
+            permissions={{
+              canEditUsd: canPerform('canEditUsd'),
+              canEditCurrencies: canPerform('canEditCurrencies'),
+              canEditShopInfo: canPerform('canEditShopInfo'),
+              canEditTypography: canPerform('canEditTypography'),
+              canManageUsers: canPerform('canManageUsers'),
+              canViewLogs: canPerform('canViewLogs'),
+              isAdmin: !currentUser || currentUser.role === 'admin',
+            }}
+            showNetworkOption={false}
+            onOpenDisplay={() => {
+              setCurrentScreen('display');
+              setActiveBottomTab('display');
+            }}
+            onUpdateCompanyLogo={async (logoDataUrl) => {
+              const updatedShop: ShopInfo = { ...shopInfo, logoImageUrl: logoDataUrl };
+              setShopInfo(updatedShop);
+              addHistoryLog('تحديث شعار الشركة', 'تم رفع وتحديث شعار الشركة من صفحة الإعدادات');
+              await onSaveSuccess('تم تحديث شعار الشركة بنجاح ✅', { shopInfo: updatedShop });
+            }}
+            onSelectDestination={(dest: SettingsHubDestination) => {
+              if (dest === 'usd') {
                 setCurrentScreen('usd');
                 setActiveBottomTab('usd');
-              }}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
-                  <DollarSign className="w-5 h-5 stroke-[2.5]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-800">سعر صرف الدولار (USD)</h3>
-                    {!canPerform('canEditUsd') && <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">إعداد سعر بيع وشراء الدولار</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 2: أسعار العملات الأجنبية */}
-            <div 
-              onClick={() => {
-                if (!canPerform('canEditCurrencies')) {
-                  alert('عذراً! حسابك لا يمتلك صلاحية تعديل أسعار العملات الأجنبية 🔒');
-                  return;
-                }
+              } else if (dest === 'currencies') {
                 setCurrentScreen('currencies');
                 setActiveBottomTab('currencies');
-              }}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
-                  <Coins className="w-5 h-5 stroke-[2.5]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-800">أسعار العملات الأجنبية</h3>
-                    {!canPerform('canEditCurrencies') && <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">تعديل أسعار العملات وإدارتها</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 3: بيانات الشركة والفرع */}
-            <div 
-              onClick={() => {
-                if (!canPerform('canEditShopInfo')) {
-                  alert('عذراً! حسابك لا يمتلك صلاحية تعديل بيانات الشركة 🔒');
-                  return;
-                }
+              } else if (dest === 'shop') {
                 setCurrentScreen('shop');
-              }}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 flex items-center justify-center shrink-0">
-                  <Building2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-800">بيانات الشركة والفرع</h3>
-                    {!canPerform('canEditShopInfo') && <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">معلومات الشركة والشريط الإخباري</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 4: تخصيص الخط والمظهر */}
-            <div 
-              onClick={() => {
-                if (!canPerform('canEditTypography')) {
-                  alert('عذراً! حسابك لا يمتلك صلاحية تخصيص الخط والمظهر 🔒');
-                  return;
-                }
+              } else if (dest === 'typography') {
                 setCurrentScreen('typography');
-              }}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 flex items-center justify-center shrink-0">
-                  <Palette className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-800">تخصيص الخط والمظهر</h3>
-                    {!canPerform('canEditTypography') && <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">الألوان والخطوط ونمط العرض</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 5: المستخدمين والصلاحيات */}
-            <div 
-              onClick={() => {
-                if (!canPerform('canManageUsers')) {
-                  alert('عذراً! حسابك لا يمتلك صلاحية إدارة المستخدمين والصلاحيات 🔒');
-                  return;
-                }
+              } else if (dest === 'ads') {
+                setCurrentScreen('ads');
+              } else if (dest === 'users') {
                 setCurrentScreen('users');
-              }}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-600/15 text-blue-600 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-black text-slate-800">المستخدمين والصلاحيات</h3>
-                    {!canPerform('canManageUsers') && <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 font-medium">إدارة المستخدمين وتوزيع الصلاحيات</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 6: إدارة الشركات */}
-            <div 
-              onClick={() => setCurrentScreen('companies')}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-teal-500/15 text-teal-600 flex items-center justify-center shrink-0">
-                  <Building className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-slate-800">إدارة الشركات</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">إضافة وتعديل الشركات والفروع</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 7: سجل التعديلات */}
-            <div 
-              onClick={() => setCurrentScreen('logs')}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-slate-800">سجل التعديلات</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">عرض جميع العمليات والتغييرات</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 8: تحديث البرنامج */}
-            <div 
-              onClick={() => setCurrentScreen('update')}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-600/15 text-sky-600 flex items-center justify-center shrink-0">
-                  <RefreshCw className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-slate-800">تحديث البرنامج</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">التحقق من وجود تحديثات</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-            {/* Menu Item 9: الروابط و QR */}
-            <div 
-              onClick={() => setCurrentScreen('links')}
-              className="bg-white rounded-2xl p-3.5 flex items-center justify-between border border-slate-200/80 shadow-2xs hover:shadow-xs active:scale-98 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-600 flex items-center justify-center shrink-0">
-                  <Link2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-slate-800">الروابط و QR</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">روابط العرض والمشاركة</p>
-                </div>
-              </div>
-              <ChevronLeft className="w-5 h-5 text-slate-400 shrink-0" />
-            </div>
-
-          </div>
+              } else if (dest === 'companies') {
+                setCurrentScreen('companies');
+              } else if (dest === 'logs') {
+                setCurrentScreen('logs');
+              } else if (dest === 'update') {
+                setCurrentScreen('update');
+              } else if (dest === 'links') {
+                setCurrentScreen('links');
+              }
+            }}
+          />
         )}
 
         {/* ----------------------------------------------------------------------- */}
@@ -983,19 +1017,29 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
               <div className="grid grid-cols-12 bg-slate-50/90 text-slate-700 text-[11px] font-black py-2.5 px-3 border-b border-slate-200 text-center">
                 <div className="col-span-3 text-right">العملة</div>
-                <div className="col-span-4">سعر الشراء (مباشر)</div>
-                <div className="col-span-4">سعر البيع (مباشر)</div>
+                <div className="col-span-4">سعر الشراء ($ بالدولار)</div>
+                <div className="col-span-4">سعر البيع ($ بالدولار)</div>
                 <div className="col-span-1">خيارات</div>
               </div>
 
               <div className="divide-y divide-slate-100">
                 {filteredCurrencies.map(c => {
-                  const buyVal = currencyDrafts[`${c.id}_buy`] !== undefined 
-                    ? currencyDrafts[`${c.id}_buy`] 
-                    : (c.buyPrice !== undefined ? formatPreciseNumber(c.buyPrice) : '');
-                  const sellVal = currencyDrafts[`${c.id}_sell`] !== undefined 
-                    ? currencyDrafts[`${c.id}_sell`] 
-                    : (c.sellPrice !== undefined ? formatPreciseNumber(c.sellPrice) : '');
+                  const buyVal = currencyDrafts[`${c.id}_buyUsd`] !== undefined 
+                    ? currencyDrafts[`${c.id}_buyUsd`] 
+                    : (c.buyPriceUsd !== undefined && c.buyPriceUsd > 0 
+                        ? formatPreciseNumber(c.buyPriceUsd) 
+                        : (usdBuySingle > 0 && c.buyPrice ? (c.buyPrice >= 1 ? formatPreciseNumber(Number((c.buyPrice / usdBuySingle).toFixed(4))) : formatPreciseNumber(Number((c.buyPrice / usdBuySingle).toFixed(12)))) : ''));
+
+                  const sellVal = currencyDrafts[`${c.id}_sellUsd`] !== undefined 
+                    ? currencyDrafts[`${c.id}_sellUsd`] 
+                    : (c.sellPriceUsd !== undefined && c.sellPriceUsd > 0 
+                        ? formatPreciseNumber(c.sellPriceUsd) 
+                        : (usdSellSingle > 0 && c.sellPrice ? (c.sellPrice >= 1 ? formatPreciseNumber(Number((c.sellPrice / usdSellSingle).toFixed(4))) : formatPreciseNumber(Number((c.sellPrice / usdSellSingle).toFixed(12)))) : ''));
+
+                  const numB = parseFloat(toEnglishDigits(buyVal)) || 0;
+                  const numS = parseFloat(toEnglishDigits(sellVal)) || 0;
+                  const calculatedBuyIqd = numB > 0 && usdBuySingle > 0 ? (numB >= 1 ? Math.round(numB * usdBuySingle) : Number((numB * usdBuySingle).toFixed(12))) : (c.buyPrice || 0);
+                  const calculatedSellIqd = numS > 0 && usdSellSingle > 0 ? (numS >= 1 ? Math.round(numS * usdSellSingle) : Number((numS * usdSellSingle).toFixed(12))) : (c.sellPrice || 0);
 
                   return (
                     <div 
@@ -1013,34 +1057,40 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                         <span className="font-mono font-black text-slate-900 text-xs truncate">{c.code}</span>
                       </div>
 
-                      {/* Buy Price Direct Input */}
-                      <div className="col-span-4">
+                      {/* Buy Price Direct Input in USD ($) with IQD calculation underneath */}
+                      <div className="col-span-4 flex flex-col items-center">
                         <input 
                           type="text"
                           inputMode="decimal"
                           value={buyVal}
-                          onChange={e => handleCurrencyInputChange(c.id, 'buyPrice', e.target.value)}
+                          onChange={e => handleCurrencyInputChange(c.id, 'buyUsd', e.target.value)}
                           onKeyDown={e => {
                             if (e.key === 'Enter') handleSaveAllCurrenciesDrafts();
                           }}
-                          placeholder="0"
+                          placeholder="0.00 $"
                           className="w-full text-center font-mono font-black text-xs text-emerald-700 bg-emerald-50/70 focus:bg-white border border-emerald-200 rounded-lg py-1 px-1 outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition"
                         />
+                        <span className="text-[10px] font-bold text-slate-500 font-mono mt-0.5">
+                          {calculatedBuyIqd > 0 ? `${formatNumber(calculatedBuyIqd)} د.ع` : '—'}
+                        </span>
                       </div>
 
-                      {/* Sell Price Direct Input */}
-                      <div className="col-span-4">
+                      {/* Sell Price Direct Input in USD ($) with IQD calculation underneath */}
+                      <div className="col-span-4 flex flex-col items-center">
                         <input 
                           type="text"
                           inputMode="decimal"
                           value={sellVal}
-                          onChange={e => handleCurrencyInputChange(c.id, 'sellPrice', e.target.value)}
+                          onChange={e => handleCurrencyInputChange(c.id, 'sellUsd', e.target.value)}
                           onKeyDown={e => {
                             if (e.key === 'Enter') handleSaveAllCurrenciesDrafts();
                           }}
-                          placeholder="0"
+                          placeholder="0.00 $"
                           className="w-full text-center font-mono font-black text-xs text-rose-600 bg-rose-50/70 focus:bg-white border border-rose-200 rounded-lg py-1 px-1 outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-500 transition"
                         />
+                        <span className="text-[10px] font-bold text-slate-500 font-mono mt-0.5">
+                          {calculatedSellIqd > 0 ? `${formatNumber(calculatedSellIqd)} د.ع` : '—'}
+                        </span>
                       </div>
 
                       {/* Action Edit Button */}
@@ -1186,7 +1236,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <input 
                   type="text"
                   value={shopName}
-                  onChange={e => setShopName(e.target.value)}
+                  onChange={e => {
+                    isEditingShopRef.current = true;
+                    setShopName(e.target.value);
+                  }}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-3 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
                 />
               </div>
@@ -1197,7 +1250,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <input 
                   type="text"
                   value={shopLocation}
-                  onChange={e => setShopLocation(e.target.value)}
+                  onChange={e => {
+                    isEditingShopRef.current = true;
+                    setShopLocation(e.target.value);
+                  }}
                   placeholder="النجف الأشرف - حي الفرات"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-3 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500"
                 />
@@ -1209,7 +1265,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <input 
                   type="text"
                   value={shopPhone}
-                  onChange={e => setShopPhone(e.target.value)}
+                  onChange={e => {
+                    isEditingShopRef.current = true;
+                    setShopPhone(e.target.value);
+                  }}
                   placeholder="07801234567"
                   dir="ltr"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 px-3 text-xs font-bold text-slate-800 outline-none focus:border-emerald-500 text-right"
@@ -1230,6 +1289,8 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                       const reader = new FileReader();
                       reader.onload = ev => {
                         const b64 = ev.target?.result as string;
+                        isEditingShopRef.current = true;
+                        onDirtyStateChange?.(true);
                         setShopInfo(prev => ({ ...prev, customLogoUrl: b64 }));
                       };
                       reader.readAsDataURL(file);
@@ -1243,11 +1304,12 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
             {/* Save Button */}
             <button 
               type="button"
+              disabled={isSavingMobile}
               onClick={handleSaveShop}
-              className="w-full bg-[#004d2e] hover:bg-[#003822] text-white py-3.5 rounded-xl font-black text-sm shadow-md transition active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full bg-[#004d2e] hover:bg-[#003822] disabled:opacity-60 text-white py-3.5 rounded-xl font-black text-sm shadow-md transition active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
             >
               <Check className="w-4 h-4 stroke-[3]" />
-              <span>حفظ البيانات</span>
+              <span>{isSavingMobile ? 'جاري الحفظ...' : 'حفظ البيانات'}</span>
             </button>
 
           </div>
@@ -1279,7 +1341,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <label className="block text-xs font-black text-slate-700 mb-1">نوع الخط</label>
                 <select 
                   value={fontFamily}
-                  onChange={e => setFontFamily(e.target.value)}
+                  onChange={e => {
+                    isEditingTypographyRef.current = true;
+                    setFontFamily(e.target.value);
+                  }}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2 px-3 text-xs font-bold text-slate-800 outline-none"
                 >
                   <option value="cairo">Cairo (الافتراضي المعياري)</option>
@@ -1295,7 +1360,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                 <label className="block text-xs font-black text-slate-700 mb-1">حجم الخط</label>
                 <select 
                   value={fontSize}
-                  onChange={e => setFontSize(e.target.value)}
+                  onChange={e => {
+                    isEditingTypographyRef.current = true;
+                    setFontSize(e.target.value);
+                  }}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl py-2 px-3 text-xs font-bold text-slate-800 outline-none"
                 >
                   <option value="compact">صغير (Compact)</option>
@@ -1311,7 +1379,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                   
                   {/* Light Mode */}
                   <div 
-                    onClick={() => setSelectedTheme('white')}
+                    onClick={() => {
+                      isEditingTypographyRef.current = true;
+                      setSelectedTheme('white');
+                    }}
                     className={`border-2 rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition ${
                       selectedTheme === 'white' 
                         ? 'border-emerald-600 bg-emerald-50/50 text-emerald-900 shadow-xs' 
@@ -1327,7 +1398,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
                   {/* Dark Mode */}
                   <div 
-                    onClick={() => setSelectedTheme('black')}
+                    onClick={() => {
+                      isEditingTypographyRef.current = true;
+                      setSelectedTheme('black');
+                    }}
                     className={`border-2 rounded-2xl p-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition ${
                       selectedTheme === 'black' 
                         ? 'border-emerald-600 bg-slate-900 text-white shadow-xs' 
@@ -1345,7 +1419,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
                 {/* Third theme: سمائي بلمعة ✨ */}
                 <div 
-                  onClick={() => setSelectedTheme('sky')}
+                  onClick={() => {
+                    isEditingTypographyRef.current = true;
+                    setSelectedTheme('sky');
+                  }}
                   className={`mt-2 border-2 rounded-2xl p-2.5 flex items-center justify-center gap-2 cursor-pointer transition ${
                     selectedTheme === 'sky' 
                       ? 'border-sky-500 bg-sky-50 text-sky-900 shadow-xs font-black' 
@@ -1425,7 +1502,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setTableRowHeightPx(prev => Math.max(24, prev - 2))}
+                      onClick={() => {
+                        isEditingTypographyRef.current = true;
+                        setTableRowHeightPx(prev => Math.max(24, prev - 2));
+                      }}
                       className="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 active:scale-95 text-slate-800 font-black text-base flex items-center justify-center transition shadow-2xs cursor-pointer"
                       title="تقليل 2px"
                     >
@@ -1441,6 +1521,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                         onChange={e => {
                           const v = parseInt(e.target.value, 10);
                           if (!isNaN(v) && v >= 20 && v <= 90) {
+                            isEditingTypographyRef.current = true;
                             setTableRowHeightPx(v);
                           }
                         }}
@@ -1451,7 +1532,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setTableRowHeightPx(prev => Math.min(80, prev + 2))}
+                      onClick={() => {
+                        isEditingTypographyRef.current = true;
+                        setTableRowHeightPx(prev => Math.min(80, prev + 2));
+                      }}
                       className="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 active:scale-95 text-slate-800 font-black text-base flex items-center justify-center transition shadow-2xs cursor-pointer"
                       title="زيادة 2px"
                     >
@@ -1473,7 +1557,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                     max="75"
                     step="1"
                     value={tableRowHeightPx}
-                    onChange={e => setTableRowHeightPx(parseInt(e.target.value, 10))}
+                    onChange={e => {
+                      isEditingTypographyRef.current = true;
+                      setTableRowHeightPx(parseInt(e.target.value, 10));
+                    }}
                     className="w-full accent-indigo-600 cursor-pointer h-2 bg-slate-200 rounded-lg"
                   />
                 </div>
@@ -1490,7 +1577,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
                     <button
                       key={p.val}
                       type="button"
-                      onClick={() => setTableRowHeightPx(p.val)}
+                      onClick={() => {
+                        isEditingTypographyRef.current = true;
+                        setTableRowHeightPx(p.val);
+                      }}
                       className={`py-1.5 px-1 rounded-lg border text-center transition cursor-pointer ${
                         tableRowHeightPx === p.val
                           ? 'border-indigo-600 bg-indigo-600 text-white font-black shadow-2xs'
@@ -1576,6 +1666,21 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
             </div>
 
+          </div>
+        )}
+
+        {/* ----------------------------------------------------------------------- */}
+        {/* SCREEN: إعلانات الشاشة الكاملة (Commercial Fullscreen Ads)              */}
+        {/* ----------------------------------------------------------------------- */}
+        {currentScreen === 'ads' && (
+          <div className="space-y-4 animate-in fade-in duration-200">
+            <CommercialAdsTab
+              shopInfo={shopInfo}
+              setShopInfo={setShopInfo}
+              onSaveSuccess={onSaveSuccess}
+              addHistoryLog={addHistoryLog}
+              onPreviewAd={onPreviewAd}
+            />
           </div>
         )}
 
@@ -2056,267 +2161,46 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
         )}
 
         {/* ----------------------------------------------------------------------- */}
-        {/* SCREEN 11: شاشة العرض المرتبة للموبايل (Mobile Live Display Board)       */}
+        {/* SCREEN 11: شاشة العرض المباشرة للموبايل (Live Prices Display Board)      */}
         {/* ----------------------------------------------------------------------- */}
         {currentScreen === 'display' && (
-          <div className="space-y-3.5 animate-in fade-in duration-200">
-            
-            {/* 1. Header Card: Logo, Company Name, Live Time & Pulse */}
-            <div className={`rounded-2xl p-3.5 border shadow-xs flex items-center justify-between gap-3 ${
-              selectedTheme === 'black'
-                ? 'bg-slate-900 border-slate-800 text-white'
-                : selectedTheme === 'sky'
-                  ? 'bg-gradient-to-r from-sky-50 via-white to-sky-50 border-sky-200 text-slate-900'
-                  : 'bg-white border-slate-200 text-slate-900'
-            }`}>
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#004d2e] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Building2 className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-black truncate">{shopInfo.name || 'شركة عطاء الغري للصرافة'}</h2>
-                  <p className="text-[10px] text-slate-500 font-bold truncate">
-                    {activeBranch === 'main' ? 'الفرع الرئيسي' : activeBranch} • {shopInfo.subTitle || 'أسعار الصرف المباشرة'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Time & Live indicator */}
-              <div className="flex flex-col items-end shrink-0">
-                <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-full">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span className="text-[10px] font-black text-emerald-800">مباشر</span>
-                </div>
-                <span className="text-[11px] font-black font-mono text-slate-700 mt-1" dir="ltr">
-                  {liveClockStr || 'LIVE'}
-                </span>
-              </div>
-            </div>
-
-            {/* Quick Theme Switcher Pills */}
-            <div className="flex items-center justify-between gap-2 p-1.5 bg-white border border-slate-200 rounded-xl shadow-2xs">
-              <span className="text-[11px] font-black text-slate-600 px-2 flex items-center gap-1">
-                <Palette className="w-3.5 h-3.5 text-emerald-700" />
-                <span>نمط العرض:</span>
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTheme('white');
-                    setShopInfo({ ...shopInfo, theme: 'white' });
-                    onSaveSuccess('تم تطبيق الوضع الفاتح', { shopInfo: { ...shopInfo, theme: 'white' } });
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center gap-1 ${
-                    selectedTheme === 'white' ? 'bg-emerald-700 text-white shadow-xs' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  <Sun className="w-3 h-3 text-amber-400" />
-                  <span>فاتح</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTheme('black');
-                    setShopInfo({ ...shopInfo, theme: 'black' });
-                    onSaveSuccess('تم تطبيق الوضع الداكن', { shopInfo: { ...shopInfo, theme: 'black' } });
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center gap-1 ${
-                    selectedTheme === 'black' ? 'bg-slate-900 text-white shadow-xs' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  <Moon className="w-3 h-3 text-sky-300" />
-                  <span>داكن</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTheme('sky');
-                    setShopInfo({ ...shopInfo, theme: 'sky' });
-                    onSaveSuccess('تم تطبيق النمط السمائي', { shopInfo: { ...shopInfo, theme: 'sky' } });
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer flex items-center gap-1 ${
-                    selectedTheme === 'sky' ? 'bg-sky-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  <span>سمائي</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 2. USD Rate Section - مثبت في أعلى الشاشة (سعر صرف الدولار بالدينار) */}
-            <div className="sticky top-14 z-20 -mx-3.5 px-3.5 py-2 bg-[#f3f4f6]/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs space-y-1.5">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                  <FlagIcon code="USD" className="w-4.5 h-3 rounded shadow-2xs object-cover" />
-                  <span>سعر صرف 100 دولار أمريكي (USD)</span>
-                </span>
-                {canPerform('canEditUsd') && (
-                  <button
-                    type="button"
-                    onClick={() => setCurrentScreen('usd')}
-                    className="text-[11px] text-emerald-700 hover:text-emerald-800 font-black flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    <span>تعديل السعر</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                
-                {/* SELL CARD (سعر البيع - RED) */}
-                <div 
-                  onClick={() => canPerform('canEditUsd') && setCurrentScreen('usd')}
-                  className={`p-2.5 sm:p-3 rounded-2xl border-2 transition active:scale-98 shadow-xs flex flex-col justify-between cursor-pointer ${
-                    selectedTheme === 'black'
-                      ? 'bg-slate-900 border-rose-600/70 text-white'
-                      : 'bg-gradient-to-b from-rose-50/70 via-white to-white border-rose-400 text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-rose-600">سعر البيع</span>
-                    <span className="text-[10px] font-bold text-rose-600 bg-rose-100/80 px-1.5 py-0.5 rounded-md">للزبون</span>
-                  </div>
-                  <div className="my-1.5 text-center">
-                    <div className="text-2xl min-[380px]:text-3xl font-black font-mono tracking-tight text-rose-600 tabular-nums">
-                      {formatNumber(usdData.sell100)}
-                    </div>
-                    <span className="text-[11px] font-bold text-slate-400">دينار عراقي</span>
-                  </div>
-                </div>
-
-                {/* BUY CARD (سعر الشراء - GREEN) */}
-                <div 
-                  onClick={() => canPerform('canEditUsd') && setCurrentScreen('usd')}
-                  className={`p-2.5 sm:p-3 rounded-2xl border-2 transition active:scale-98 shadow-xs flex flex-col justify-between cursor-pointer ${
-                    selectedTheme === 'black'
-                      ? 'bg-slate-900 border-emerald-500/70 text-white'
-                      : 'bg-gradient-to-b from-emerald-50/70 via-white to-white border-emerald-500 text-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-emerald-700">سعر الشراء</span>
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded-md">من الزبون</span>
-                  </div>
-                  <div className="my-1.5 text-center">
-                    <div className="text-2xl min-[380px]:text-3xl font-black font-mono tracking-tight text-emerald-700 tabular-nums">
-                      {formatNumber(usdData.buy100)}
-                    </div>
-                    <span className="text-[11px] font-bold text-slate-400">دينار عراقي</span>
-                  </div>
-                </div>
-
-              </div>
-            </div>
-
-            {/* 3. Foreign Currencies Section - Clean Mobile Card List */}
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                  <Coins className="w-4 h-4 text-sky-600" />
-                  <span>أسعار صرف العملات الأجنبية</span>
-                </span>
-                {canPerform('canEditCurrencies') && (
-                  <button
-                    type="button"
-                    onClick={() => setCurrentScreen('currencies')}
-                    className="text-[11px] text-sky-700 hover:text-sky-800 font-black flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    <span>إدارة العملات</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Currency Cards List */}
-              <div className="space-y-2">
-                {currencies.filter(c => c.enabled !== false).map(c => (
-                  <div 
-                    key={c.id}
-                    onClick={() => canPerform('canEditCurrencies') && openEditCurrencyModal(c)}
-                    style={{ minHeight: `${tableRowHeightPx ? Math.max(42, tableRowHeightPx + 4) : 48}px` }}
-                    className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-2xs hover:shadow-xs transition active:scale-99 flex items-center justify-between gap-3 cursor-pointer"
-                  >
-                    {/* Right: Flag & Currency Info */}
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FlagIcon code={c.code} flagEmoji={c.flag} className="w-7 h-5 rounded shadow-2xs object-cover shrink-0" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-black text-slate-800 truncate">{c.nameAr}</span>
-                          <span className="text-[10px] font-black font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                            {c.code}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 font-bold truncate mt-0.5">
-                          {c.unitNameAr || `لكل ${c.unit || 100} ${c.nameAr}`}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Left: Buy and Sell Badges */}
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="text-center bg-emerald-50 border border-emerald-200/80 rounded-xl px-2.5 py-1">
-                        <div className="text-[9px] font-bold text-emerald-800">شراء</div>
-                        <div className="text-xs font-black font-mono text-emerald-700 tabular-nums">
-                          {formatNumber(c.buyPrice)}
-                        </div>
-                      </div>
-                      <div className="text-center bg-rose-50 border border-rose-200/80 rounded-xl px-2.5 py-1">
-                        <div className="text-[9px] font-bold text-rose-800">بيع</div>
-                        <div className="text-xs font-black font-mono text-rose-700 tabular-nums">
-                          {formatNumber(c.sellPrice)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* 4. Moving Ticker Bar - ثابت في أسفل شاشة الموبايل */}
-            {shopInfo.showTicker !== false && (
-              <div className="sticky bottom-14 z-20 -mx-3.5 px-3.5 py-1.5 bg-[#f3f4f6]/95 backdrop-blur-md border-t border-slate-200/80">
-                <div className="bg-[#004d2e] text-white p-2 sm:p-2.5 rounded-2xl shadow-xs overflow-hidden flex items-center gap-2">
-                  <div className="bg-amber-400 text-slate-900 font-black text-[10px] px-2 py-0.5 rounded-lg shrink-0">
-                    شريط الأخبار
-                  </div>
-                  <div className="overflow-hidden whitespace-nowrap text-[11px] font-bold text-emerald-100 flex-1">
-                    <span>{shopInfo.tickerText || 'الأسعار متغيرة بحسب حركة البورصة المباشرة'}</span>
-                    {shopInfo.phone && <span className="mx-2">• هاتف: {shopInfo.phone}</span>}
-                    {shopInfo.location && <span className="mx-2">• {shopInfo.location}</span>}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 5. TV Mode Launch Button */}
-            <button
-              type="button"
-              onClick={onBackToDisplay}
-              className="w-full bg-slate-800 hover:bg-slate-900 text-white py-3 rounded-2xl font-black text-xs flex items-center justify-center gap-2 transition active:scale-98 shadow-sm cursor-pointer"
-            >
-              <Tv className="w-4 h-4 text-emerald-400" />
-              <span>فتح شاشة العرض الكبيرة (TV Live Board)</span>
-            </button>
-
+          <div className="flex-1 min-h-0 w-full h-full overflow-hidden">
+            <TvLiveDisplayBoard
+              usdData={usdData}
+              currencies={currencies}
+              shopInfo={shopInfo}
+              activeBranch={activeBranch}
+              onSwitchBranch={onSwitchBranch}
+              onRequestAdminAccess={() => {
+                setCurrentScreen('menu');
+                setActiveBottomTab('home');
+              }}
+              embedded={true}
+            />
           </div>
         )}
 
       </main>
 
       {/* ========================================================================= */}
-      {/* 3. FIXED BOTTOM NAVIGATION BAR - مطابق لجميع الملاحظات                       */}
+      {/* 3. FLOATING PILL BOTTOM NAVIGATION BAR                                    */}
       {/* ========================================================================= */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] px-1.5 py-1.5 flex items-center justify-around select-none">
+      <div
+        style={{
+          paddingBottom: isStandaloneMobile
+            ? 'max(calc(env(safe-area-inset-bottom, 0px) + 6px), 24px)'
+            : 'max(env(safe-area-inset-bottom, 0px), 12px)',
+        }}
+        className="shrink-0 z-40 px-3 pt-1.5 bg-gradient-to-t from-[#f1f5f9] via-[#f1f5f9]/95 to-transparent select-none"
+      >
+        <nav className="max-w-lg mx-auto bg-white/95 backdrop-blur-xl border border-slate-200/90 shadow-[0_8px_28px_rgba(15,23,42,0.12)] rounded-full px-2 py-1.5 flex items-center justify-around w-full">
         
         {/* Tab 1: الرئيسية (لوحة التحكم) */}
         <button
           type="button"
           onClick={() => handleTabChange('home')}
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1 transition cursor-pointer active:scale-95 ${
-            activeBottomTab === 'home' || currentScreen === 'menu' ? 'text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1.5 rounded-full transition cursor-pointer active:scale-95 ${
+            activeBottomTab === 'home' || currentScreen === 'menu' ? 'bg-[#004d2e]/10 text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
           }`}
         >
           <Home className={`w-5 h-5 ${activeBottomTab === 'home' || currentScreen === 'menu' ? 'stroke-[2.5]' : ''}`} />
@@ -2327,8 +2211,8 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
         <button
           type="button"
           onClick={() => handleTabChange('usd')}
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1 transition cursor-pointer active:scale-95 ${
-            activeBottomTab === 'usd' || currentScreen === 'usd' ? 'text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1.5 rounded-full transition cursor-pointer active:scale-95 ${
+            activeBottomTab === 'usd' || currentScreen === 'usd' ? 'bg-[#004d2e]/10 text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
           }`}
         >
           <DollarSign className={`w-5 h-5 ${activeBottomTab === 'usd' || currentScreen === 'usd' ? 'stroke-[2.5]' : ''}`} />
@@ -2339,9 +2223,9 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
         <button
           type="button"
           onClick={() => handleTabChange('currencies')}
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1 transition cursor-pointer active:scale-95 ${
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1.5 rounded-full transition cursor-pointer active:scale-95 ${
             activeBottomTab === 'currencies' || currentScreen === 'currencies' 
-              ? 'text-[#004d2e] font-black' 
+              ? 'bg-[#004d2e]/10 text-[#004d2e] font-black' 
               : 'text-slate-400 hover:text-slate-600 font-bold'
           }`}
         >
@@ -2353,9 +2237,9 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
         <button
           type="button"
           onClick={() => handleTabChange('display')}
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1 transition cursor-pointer active:scale-95 ${
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1.5 rounded-full transition cursor-pointer active:scale-95 ${
             activeBottomTab === 'display' || currentScreen === 'display' 
-              ? 'text-[#004d2e] font-black' 
+              ? 'bg-[#004d2e]/10 text-[#004d2e] font-black' 
               : 'text-slate-400 hover:text-slate-600 font-bold'
           }`}
         >
@@ -2367,113 +2251,172 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
         <button
           type="button"
           onClick={() => handleTabChange('more')}
-          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1 transition cursor-pointer active:scale-95 ${
-            isMoreDrawerOpen ? 'text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
+          className={`flex flex-col items-center justify-center gap-0.5 flex-1 py-1.5 rounded-full transition cursor-pointer active:scale-95 ${
+            isMoreDrawerOpen ? 'bg-[#004d2e]/10 text-[#004d2e] font-black' : 'text-slate-400 hover:text-slate-600 font-bold'
           }`}
         >
           <MoreHorizontal className="w-5 h-5" />
           <span className="text-[10px]">المزيد</span>
         </button>
 
-      </nav>
+        </nav>
+      </div>
 
       {/* ========================================================================= */}
-      {/* 4. "المزيد" DRAWER MODAL                                                   */}
+      {/* 4. "المزيد" & NAVIGATION DRAWER MODAL                                     */}
       {/* ========================================================================= */}
       {isMoreDrawerOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex flex-col justify-end p-0 animate-in fade-in duration-200">
           <div 
             onClick={() => setIsMoreDrawerOpen(false)}
-            className="flex-1"
+            className="flex-1 min-h-[10dvh]"
           />
-          <div className="bg-white rounded-t-3xl p-5 border-t border-slate-200 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
+          <div className="bg-white rounded-t-3xl border-t border-slate-200 shadow-2xl flex flex-col max-h-[85dvh] overflow-hidden">
             
             {/* Drawer Handle & Header */}
-            <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mb-2" />
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#004d2e]/10 text-[#004d2e] flex items-center justify-center">
-                  <User className="w-5 h-5" />
+            <div className="px-5 pt-4 pb-3 border-b border-slate-100 shrink-0">
+              <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto mb-3" />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#004d2e]/10 text-[#004d2e] flex items-center justify-center">
+                    <User className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-black text-slate-800">{currentUser?.fullName || currentUser?.username || 'مدير النظام'}</h3>
+                    <p className="text-[10px] text-slate-400 font-bold">{shopInfo.name}</p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-xs font-black text-slate-800">{currentUser?.fullName || currentUser?.username || 'مدير النظام'}</h3>
-                  <p className="text-[10px] text-slate-400 font-bold">{shopInfo.name}</p>
-                </div>
+                <button 
+                  type="button"
+                  onClick={() => setIsMoreDrawerOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <button 
-                type="button"
-                onClick={() => setIsMoreDrawerOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
 
-            {/* Quick Actions List */}
-            <div className="space-y-1.5 text-xs font-bold text-slate-700">
-              
-              {/* Financial Calculator */}
-              <div 
-                onClick={() => { setIsMoreDrawerOpen(false); onOpenCalculator(); }}
-                className="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
-              >
-                <div className="flex items-center gap-2.5">
-                  <Calculator className="w-4 h-4 text-emerald-600" />
-                  <span>حاسبة التحويل المالي المباشرة</span>
+            {/* Scrollable Drawer Body */}
+            <div
+              className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-5 pb-8 space-y-4"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+            >
+              {/* Full Navigation Sections */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-black text-slate-400 px-1">قائمة أقسام لوحة التحكم</div>
+                <div className="grid grid-cols-2 gap-2 text-xs font-bold text-slate-700">
+                  {[
+                    { id: 'menu' as MobileScreenId, label: 'القائمة الرئيسية', icon: Home, show: true },
+                    { id: 'usd' as MobileScreenId, label: 'سعر صرف الدولار', icon: DollarSign, show: canPerform('canEditUsd') },
+                    { id: 'currencies' as MobileScreenId, label: 'العملات الأجنبية', icon: Coins, show: canPerform('canEditCurrencies') },
+                    { id: 'display' as MobileScreenId, label: 'شاشة العرض بالموبايل', icon: Monitor, show: true },
+                    { id: 'shop' as MobileScreenId, label: 'بيانات الشركة والشريط', icon: Building2, show: canPerform('canEditShopInfo') },
+                    { id: 'typography' as MobileScreenId, label: 'الخطوط والمظهر', icon: Palette, show: canPerform('canEditTypography') },
+                    { id: 'ads' as MobileScreenId, label: 'إعلانات الشاشة الكاملة', icon: Tv, show: canPerform('canEditShopInfo') },
+                    { id: 'companies' as MobileScreenId, label: 'الشركات والفروع', icon: Building, show: true },
+                    { id: 'users' as MobileScreenId, label: 'المستخدمين والصلاحيات', icon: Users, show: canPerform('canManageUsers') },
+                    { id: 'logs' as MobileScreenId, label: 'سجل التعديلات', icon: History, show: canPerform('canViewLogs') },
+                    { id: 'update' as MobileScreenId, label: 'تحديث البرنامج', icon: RefreshCw, show: currentUser?.role === 'admin' },
+                    { id: 'links' as MobileScreenId, label: 'الروابط و QR', icon: QrCode, show: true },
+                  ]
+                    .filter((item) => item.show)
+                    .map((item) => {
+                      const Icon = item.icon;
+                      const isActive = currentScreen === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setCurrentScreen(item.id);
+                            if (item.id === 'menu') setActiveBottomTab('home');
+                            else if (item.id === 'usd') setActiveBottomTab('usd');
+                            else if (item.id === 'currencies') setActiveBottomTab('currencies');
+                            else if (item.id === 'display') setActiveBottomTab('display');
+                            else setActiveBottomTab('more');
+                            setIsMoreDrawerOpen(false);
+                          }}
+                          className={`p-2.5 rounded-xl border flex items-center gap-2 text-right transition active:scale-98 cursor-pointer ${
+                            isActive
+                              ? 'bg-[#004d2e] text-white border-[#004d2e] shadow-xs'
+                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/70'
+                          }`}
+                        >
+                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-emerald-300' : 'text-[#004d2e]'}`} />
+                          <span className="text-[11px] font-black truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
                 </div>
-                <ChevronLeft className="w-4 h-4 text-slate-400" />
               </div>
 
-              {/* Poster Export */}
-              <div 
-                onClick={() => { setIsMoreDrawerOpen(false); onOpenPoster(); }}
-                className="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
-              >
-                <div className="flex items-center gap-2.5">
-                  <ImageIcon className="w-4 h-4 text-blue-600" />
-                  <span>تصدير بوستر أسعار العملات (صورة)</span>
-                </div>
-                <ChevronLeft className="w-4 h-4 text-slate-400" />
-              </div>
-
-              {/* Toggle Desktop View */}
-              {onToggleDesktopMode && (
+              {/* Quick Actions List */}
+              <div className="space-y-1.5 text-xs font-bold text-slate-700 pt-2 border-t border-slate-100">
+                <div className="text-[11px] font-black text-slate-400 px-1 pb-1">أدوات سريعة</div>
+                
+                {/* Financial Calculator */}
                 <div 
-                  onClick={() => { setIsMoreDrawerOpen(false); onToggleDesktopMode(); }}
+                  onClick={() => { setIsMoreDrawerOpen(false); onOpenCalculator(); }}
                   className="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
                 >
                   <div className="flex items-center gap-2.5">
-                    <Monitor className="w-4 h-4 text-purple-600" />
-                    <span>التبديل إلى عرض الحاسبة (Desktop Mode)</span>
+                    <Calculator className="w-4 h-4 text-emerald-600" />
+                    <span>حاسبة التحويل المالي المباشرة</span>
                   </div>
                   <ChevronLeft className="w-4 h-4 text-slate-400" />
                 </div>
-              )}
 
-              {/* View TV Live Board */}
-              <div 
-                onClick={() => { setIsMoreDrawerOpen(false); onBackToDisplay(); }}
-                className="p-3 bg-emerald-50 text-emerald-800 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
-              >
-                <div className="flex items-center gap-2.5">
-                  <Home className="w-4 h-4 text-emerald-600" />
-                  <span>فتح شاشة العرض الحية الرئيسية</span>
+                {/* Poster Export */}
+                <div 
+                  onClick={() => { setIsMoreDrawerOpen(false); onOpenPoster(); }}
+                  className="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ImageIcon className="w-4 h-4 text-blue-600" />
+                    <span>تصدير بوستر أسعار العملات (صورة)</span>
+                  </div>
+                  <ChevronLeft className="w-4 h-4 text-slate-400" />
                 </div>
-                <ChevronLeft className="w-4 h-4 text-emerald-600" />
-              </div>
 
-              {/* Logout */}
-              <div 
-                onClick={() => { setIsMoreDrawerOpen(false); onLogout(); }}
-                className="p-3 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
-              >
-                <div className="flex items-center gap-2.5">
-                  <LogOut className="w-4 h-4 text-rose-600" />
-                  <span>تسجيل الخروج</span>
+                {/* Toggle Desktop View */}
+                {onToggleDesktopMode && (
+                  <div 
+                    onClick={() => { setIsMoreDrawerOpen(false); onToggleDesktopMode(); }}
+                    className="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Monitor className="w-4 h-4 text-purple-600" />
+                      <span>التبديل إلى عرض الحاسبة (Desktop Mode)</span>
+                    </div>
+                    <ChevronLeft className="w-4 h-4 text-slate-400" />
+                  </div>
+                )}
+
+                {/* View TV Live Board */}
+                <div 
+                  onClick={() => { setIsMoreDrawerOpen(false); onBackToDisplay(); }}
+                  className="p-3 bg-emerald-50 text-emerald-800 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Home className="w-4 h-4 text-emerald-600" />
+                    <span>فتح شاشة العرض الحية الرئيسية</span>
+                  </div>
+                  <ChevronLeft className="w-4 h-4 text-emerald-600" />
                 </div>
-                <ChevronLeft className="w-4 h-4 text-rose-400" />
-              </div>
 
+                {/* Logout */}
+                <div 
+                  onClick={() => { setIsMoreDrawerOpen(false); onLogout(); }}
+                  className="p-3 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded-xl flex items-center justify-between cursor-pointer transition active:scale-98"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <LogOut className="w-4 h-4 text-rose-600" />
+                    <span>تسجيل الخروج</span>
+                  </div>
+                  <ChevronLeft className="w-4 h-4 text-rose-400" />
+                </div>
+
+              </div>
             </div>
 
           </div>
@@ -2499,30 +2442,48 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-black text-slate-700 mb-1">سعر الشراء (د.ع)</label>
-                <input 
-                  type="text"
-                  inputMode="decimal"
-                  value={mobileBuyStr}
-                  onChange={e => setMobileBuyStr(e.target.value)}
-                  placeholder="مثال: 0.000000015 أو 154000"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-black font-mono text-emerald-700 dir-ltr text-left"
-                />
+                <label className="block text-xs font-black text-slate-700 mb-1">سعر الشراء بالدولار ($ USD)</label>
+                <div className="relative">
+                  <input 
+                    type="text"
+                    inputMode="decimal"
+                    value={mobileBuyStr}
+                    onChange={e => setMobileBuyStr(e.target.value)}
+                    placeholder="مثال: 1.085"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-black font-mono text-emerald-700 dir-ltr text-left pl-7"
+                  />
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-400">$</span>
+                </div>
+                <div className="flex items-center justify-between mt-1 px-1">
+                  <span className="text-[11px] font-bold text-slate-500">يعادل بالدينار العراقي:</span>
+                  <span className="text-xs font-black font-mono text-emerald-700">
+                    {formatNumber((parseFloat(toEnglishDigits(mobileBuyStr)) || 0) >= 1 ? Math.round((parseFloat(toEnglishDigits(mobileBuyStr)) || 0) * usdBuySingle) : Number(((parseFloat(toEnglishDigits(mobileBuyStr)) || 0) * usdBuySingle).toFixed(12)))} د.ع
+                  </span>
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-700 mb-1">سعر البيع (د.ع)</label>
-                <input 
-                  type="text"
-                  inputMode="decimal"
-                  value={mobileSellStr}
-                  onChange={e => setMobileSellStr(e.target.value)}
-                  placeholder="مثال: 0.000000015 أو 154500"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-black font-mono text-rose-600 dir-ltr text-left"
-                />
+                <label className="block text-xs font-black text-slate-700 mb-1">سعر البيع بالدولار ($ USD)</label>
+                <div className="relative">
+                  <input 
+                    type="text"
+                    inputMode="decimal"
+                    value={mobileSellStr}
+                    onChange={e => setMobileSellStr(e.target.value)}
+                    placeholder="مثال: 1.090"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-black font-mono text-rose-600 dir-ltr text-left pl-7"
+                  />
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-400">$</span>
+                </div>
+                <div className="flex items-center justify-between mt-1 px-1">
+                  <span className="text-[11px] font-bold text-slate-500">يعادل بالدينار العراقي:</span>
+                  <span className="text-xs font-black font-mono text-rose-600">
+                    {formatNumber((parseFloat(toEnglishDigits(mobileSellStr)) || 0) >= 1 ? Math.round((parseFloat(toEnglishDigits(mobileSellStr)) || 0) * usdSellSingle) : Number(((parseFloat(toEnglishDigits(mobileSellStr)) || 0) * usdSellSingle).toFixed(12)))} د.ع
+                  </span>
+                </div>
               </div>
 
-              <div className="flex items-center justify-between p-2 bg-slate-50 rounded-xl">
+              <div className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-200">
                 <span className="text-xs font-bold text-slate-700">تفعيل العملة في الشاشة</span>
                 <input 
                   type="checkbox"
@@ -2537,17 +2498,23 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const bVal = parseFloat(mobileBuyStr) || 0;
-                  const sVal = parseFloat(mobileSellStr) || 0;
+                  const bUsdVal = parseFloat(toEnglishDigits(mobileBuyStr)) || 0;
+                  const sUsdVal = parseFloat(toEnglishDigits(mobileSellStr)) || 0;
+                  const newBuyIqd = bUsdVal >= 1 ? Math.round(bUsdVal * usdBuySingle) : Number((bUsdVal * usdBuySingle).toFixed(12));
+                  const newSellIqd = sUsdVal >= 1 ? Math.round(sUsdVal * usdSellSingle) : Number((sUsdVal * usdSellSingle).toFixed(12));
+
                   const updatedItem: CurrencyItem = {
                     ...editingCurrency,
-                    buyPrice: bVal,
-                    sellPrice: sVal
+                    buyPriceUsd: bUsdVal,
+                    sellPriceUsd: sUsdVal,
+                    buyPrice: newBuyIqd,
+                    sellPrice: newSellIqd,
+                    lastUpdated: getCurrentTimeArabic()
                   };
                   const updated = currencies.map(c => c.id === editingCurrency.id ? updatedItem : c);
                   setCurrencies(updated);
                   setEditingCurrency(null);
-                  addHistoryLog('تعديل سعر عملة', `تم تعديل أسعار ${updatedItem.nameAr}: شراء ${formatPreciseNumber(bVal)} - بيع ${formatPreciseNumber(sVal)}`);
+                  addHistoryLog('تعديل سعر عملة', `تم تعديل أسعار ${updatedItem.nameAr}: شراء $${formatPreciseNumber(bUsdVal)} (${formatNumber(newBuyIqd)} د.ع) - بيع $${formatPreciseNumber(sUsdVal)} (${formatNumber(newSellIqd)} د.ع)`);
                   await onSaveSuccess(`تم تحديث سعر ${updatedItem.nameAr} بنجاح ✅`, { currencies: updated });
                 }}
                 className="flex-1 bg-[#004d2e] hover:bg-[#003822] text-white py-2.5 rounded-xl font-black text-xs shadow-md transition active:scale-95"
@@ -3003,6 +2970,95 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
               </div>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 6. BRANCH SELECTOR MODAL (اختيار وتبديل الفرع في تطبيق الموبايل)            */}
+      {/* ========================================================================= */}
+      {isBranchSelectorModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl p-5 w-full max-w-md border border-slate-200 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-[#004d2e] flex items-center justify-center">
+                  <Building2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">اختيار وتغيير الفرع</h3>
+                  <p className="text-[10px] text-slate-500 font-bold">الفرع المحدّد حالياً: {activeBranchName}</p>
+                </div>
+              </div>
+              <button 
+                type="button"
+                onClick={() => setIsBranchSelectorModalOpen(false)} 
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 py-1">
+              {branchesList.map((branch) => {
+                const isCurrent = (branch.slug || 'main') === (activeBranch || 'main');
+                return (
+                  <button
+                    key={branch.slug}
+                    type="button"
+                    onClick={() => {
+                      onSwitchBranch(branch.slug);
+                      setIsBranchSelectorModalOpen(false);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border text-right transition flex items-center justify-between gap-3 cursor-pointer ${
+                      isCurrent 
+                        ? 'bg-emerald-50 border-emerald-500 shadow-xs ring-1 ring-emerald-400' 
+                        : 'bg-white hover:bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isCurrent ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        <Building2 className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-slate-900 truncate">{branch.name}</span>
+                          {isCurrent && (
+                            <span className="text-[9px] bg-emerald-600 text-white font-black px-1.5 py-0.5 rounded-md">
+                              النشط حالياً
+                            </span>
+                          )}
+                        </div>
+                        {branch.subtitle && (
+                          <div className="text-[10px] text-slate-400 truncate mt-0.5">{branch.subtitle}</div>
+                        )}
+                      </div>
+                    </div>
+                    {isCurrent ? (
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsBranchSelectorModalOpen(false);
+                  setCurrentScreen('companies');
+                }}
+                className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 rounded-xl font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إدارة وإضافة الفروع</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

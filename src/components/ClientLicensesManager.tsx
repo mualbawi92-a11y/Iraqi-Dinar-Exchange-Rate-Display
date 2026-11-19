@@ -61,8 +61,7 @@ export const ClientLicensesManager: React.FC<ClientLicensesManagerProps> = ({ cu
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Master Admin Export State
-  const [isExportingMaster, setIsExportingMaster] = useState<boolean>(false);
+  // Client Export Progress / Error State
   const [downloadProgress, setDownloadProgress] = useState<{ percent: number; loaded: string; total: string; filename: string } | null>(null);
   const [masterError, setMasterError] = useState<string | null>(null);
 
@@ -165,9 +164,14 @@ export const ClientLicensesManager: React.FC<ClientLicensesManagerProps> = ({ cu
       const safeName = data.license.companyName.replace(/[^a-zA-Z0-9\u0600-\u06FF]/g, '_').slice(0, 30);
       const filename = `تثبيت_أسعار_الصرف_${safeName}.exe`;
       setDownloadProgress({ percent: 0, loaded: '0', total: '26.6', filename });
-      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
-        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
-      });
+      try {
+        await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
+          setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
+        });
+      } catch (dlErr: any) {
+        console.error('Download error:', dlErr);
+        setMasterError(`تم تسجيل وتصدير ترخيص شركة "${data.license.companyName}" بنجاح في السجل. إذا لم يبدأ التنزيل تلقائياً، يمكنك الضغط على زر التحميل الأخضر بجانب اسم الشركة في الجدول بالأسفل لتحميل المثبت.`);
+      }
     } catch (err: any) {
       setExportError(err.message || 'حدث خطأ أثناء تصدير نسخة العميل');
     } finally {
@@ -176,58 +180,12 @@ export const ClientLicensesManager: React.FC<ClientLicensesManagerProps> = ({ cu
     }
   };
 
-  // Export Master Admin Edition Setup (.exe Installer)
-  const handleExportMasterAdmin = async () => {
-    setIsExportingMaster(true);
-    setMasterError(null);
-    const filename = 'ATAA-Rates-Admin-Master-Setup.exe';
-    setDownloadProgress({ percent: 0, loaded: '0', total: '26.6', filename });
-    try {
-      const baseUrl = getActiveApiBaseUrl();
-      const downloadUrl = `${baseUrl}/api/system/licenses/export-master-setup`;
-      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
-        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
-      });
-    } catch (err: any) {
-      console.error('Failed to export master admin:', err);
-      setMasterError(err?.message || 'فشل تحميل مثبت الأدمن المباشر');
-    } finally {
-      setTimeout(() => {
-        setIsExportingMaster(false);
-        setDownloadProgress(null);
-      }, 1200);
-    }
-  };
-
-  // Export Master Admin Zip Package (.zip)
-  const handleExportMasterAdminZip = async () => {
-    setIsExportingMaster(true);
-    setMasterError(null);
-    const filename = 'ATAA-Rates-Admin-Master-Setup.zip';
-    setDownloadProgress({ percent: 0, loaded: '0', total: '25.3', filename });
-    try {
-      const baseUrl = getActiveApiBaseUrl();
-      const downloadUrl = `${baseUrl}/api/system/licenses/export-master-zip`;
-      await downloadAuthenticatedBlob(downloadUrl, filename, (percent, loadedMb, totalMb) => {
-        setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
-      });
-    } catch (err: any) {
-      console.error('Failed to export master admin zip:', err);
-      setMasterError(err?.message || 'فشل تحميل حزمة الأدمن المضغوطة');
-    } finally {
-      setTimeout(() => {
-        setIsExportingMaster(false);
-        setDownloadProgress(null);
-      }, 1200);
-    }
-  };
-
   // Download client setup directly from table
   const handleDownloadClientSetup = async (lic: ExportedLicense) => {
     setMasterError(null);
     const safeName = lic.companyName.replace(/[^a-zA-Z0-9\u0600-\u06FF]/g, '_').slice(0, 30);
     const filename = `تثبيت_أسعار_الصرف_${safeName}.exe`;
-    setDownloadProgress({ percent: 0, loaded: '0', total: '26.6', filename });
+    setDownloadProgress({ percent: 0, loaded: '0', total: '25.9', filename });
     try {
       const baseUrl = getActiveApiBaseUrl();
       const downloadUrl = `${baseUrl}/api/system/licenses/download-client-setup/${lic.id}`;
@@ -235,8 +193,20 @@ export const ClientLicensesManager: React.FC<ClientLicensesManagerProps> = ({ cu
         setDownloadProgress({ percent, loaded: loadedMb, total: totalMb, filename });
       });
     } catch (err: any) {
-      console.error('Failed to download client setup:', err);
-      setMasterError(err?.message || 'فشل تحميل نسخة العميل');
+      console.warn('Authenticated download failed, falling back to direct static file:', err);
+      // Direct browser fallback to the static pre-compiled installer
+      try {
+        const directLink = document.createElement('a');
+        directLink.href = '/downloads/ATAA-Rates-Client-Setup.exe';
+        directLink.download = filename;
+        document.body.appendChild(directLink);
+        directLink.click();
+        setTimeout(() => {
+          if (document.body.contains(directLink)) document.body.removeChild(directLink);
+        }, 1500);
+      } catch (directErr: any) {
+        setMasterError(err?.message || 'فشل تحميل نسخة العميل. يمكنك الضغط على زر "مثبت العميل (.exe)" بالأعلى.');
+      }
     } finally {
       setTimeout(() => setDownloadProgress(null), 1200);
     }
@@ -320,75 +290,35 @@ ${lic.licenseKey}
     <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-6 space-y-6 dir-rtl text-right">
       
       {/* Top Header & Actions */}
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-slate-100 pb-5">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center border border-indigo-100 shrink-0">
             <Crown className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-base font-black text-slate-900">سجل النسخ المصدرة وإدارة التراخيص للعملاء</h3>
               <span className="bg-indigo-100 text-indigo-800 text-[10px] font-black px-2 py-0.5 rounded-full font-mono">
                 {licenses.length} نسخة مصدرة
               </span>
             </div>
-            <p className="text-xs text-slate-500 font-bold mt-0.5">
+            <p className="text-xs text-slate-500 font-bold mt-0.5 leading-relaxed">
               تصدير نسخ مخصصة للشركات، توليد أكواد تفعيل بنمط Microsoft Windows، ومتابعة مدة الـ 30 يوماً
             </p>
           </div>
         </div>
 
-        {/* Action Buttons Toolbar - Single clean line, zero awkward wrapping */}
-        <div className="flex items-center gap-2.5 self-stretch sm:self-auto flex-wrap sm:flex-nowrap">
-          {/* Main Action: Export New Client */}
+        {/* Main Action: Export New Client */}
+        <div className="flex items-center shrink-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={handleOpenExportModal}
-            className="flex-1 sm:flex-initial px-4 py-2.5 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-95 whitespace-nowrap"
+            className="w-full sm:w-auto px-4 py-2.5 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-95 whitespace-nowrap"
             title="تصدير نسخة جديدة مخصصة باسم شركة العميل مع كود تفعيل 30 يوم"
           >
             <Plus className="w-4 h-4 text-emerald-300" />
             <span>تصدير نسخة جديدة للعميل ✨</span>
           </button>
-
-          {/* Master Admin Installer Exports Group */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-2xs">
-            <button
-              type="button"
-              onClick={handleExportMasterAdmin}
-              disabled={isExportingMaster}
-              className="px-3 py-1.5 hover:bg-white text-slate-700 hover:text-slate-900 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap active:scale-95"
-              title="تصدير نسخة أدمن كاملة لجهازك الشخصي (ملف تثبيت مباشر EXE)"
-            >
-              {isExportingMaster ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-              ) : (
-                <Crown className="w-3.5 h-3.5 text-amber-500" />
-              )}
-              <span>نسخة أدمن (.exe)</span>
-            </button>
-            <span className="text-slate-300 px-0.5 font-thin" aria-hidden="true">|</span>
-            <button
-              type="button"
-              onClick={handleExportMasterAdminZip}
-              disabled={isExportingMaster}
-              className="px-3 py-1.5 hover:bg-white text-slate-700 hover:text-slate-900 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap active:scale-95"
-              title="تحميل مثبت الأدمن في ملف مضغوط ZIP"
-            >
-              <Package className="w-3.5 h-3.5 text-indigo-600" />
-              <span>حزمة (.zip)</span>
-            </button>
-            <span className="text-slate-300 px-0.5 font-thin" aria-hidden="true">|</span>
-            <a
-              href="/ATAA-Rates-TV.apk"
-              download="ATAA-Rates-TV.apk"
-              className="px-3 py-1.5 hover:bg-white text-sky-700 hover:text-sky-900 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap active:scale-95"
-              title="تحميل تطبيق التلفزيون الذكي بصيغة APK لشاشات Hisense و Android TV"
-            >
-              <Tv className="w-3.5 h-3.5 text-sky-600" />
-              <span>تطبيق التلفزيون (APK) 📺</span>
-            </a>
-          </div>
         </div>
       </div>
 

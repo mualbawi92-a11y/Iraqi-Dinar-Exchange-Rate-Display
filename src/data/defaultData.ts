@@ -1,11 +1,11 @@
 import { CurrencyItem, UsdRateData, ShopInfo, AppUser } from "../types";
 
 export const initialUsdData: UsdRateData = {
-  buy100: 154000,
-  sell100: 154500,
+  buy100: 167000,
+  sell100: 168000,
   officialRate100: 132000,
   trend: 'stable',
-  lastUpdated: '10:00 ص',
+  lastUpdated: '04:57 م',
   notes: 'سعر الصرف في بورصة الكفاح والحارثية',
   unitMode: '100usd'
 };
@@ -25,26 +25,79 @@ export const initialShopInfo: ShopInfo = {
   "fontFamily": "cairo",
   "fontSize": "normal",
   "fontSizePx": 16,
-  "fontWeight": "bold"
+  "fontWeight": "bold",
+  "theme": "black",
+  "usdPriceFontSizePx": 72,
+  "tickerDirection": "rtl",
+  "tickerBadgeText": "تنويه البورصة:",
+  "tickerBranchesText": "فروعنا في النجف - بغداد - البصرة • أمان في التعاملات • سرعة في التحويل",
+  "tickerMottoText": "ثقة .. سرعة .. أمان",
+  "tickerCustomText": "",
+  "showTickerPhone": true,
+  "showTickerLocation": true,
+  "showTickerBranches": true,
+  "showTickerMotto": true,
+  "adsConfig": {
+    "enabled": false,
+    "intervalMinutes": 10,
+    "intervalSeconds": 600,
+    "playOrder": "sequential",
+    "ads": []
+  }
 };
 
 export const initialCurrencies: CurrencyItem[] = [
+  {
+    "id": "omr",
+    "code": "OMR",
+    "nameAr": "ريال عماني",
+    "nameEn": "Omani Rial",
+    "flag": "🇴🇲",
+    "buyPrice": 397994,
+    "sellPrice": 401805,
+    "buyPriceUsd": 238.32,
+    "sellPriceUsd": 239.17,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "100 ريال",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true,
+    "isGold": false
+  },
   {
     "id": "eur",
     "code": "EUR",
     "nameAr": "يورو",
     "nameEn": "Euro",
     "flag": "🇪🇺",
-    "buyPrice": 164780,
-    "sellPrice": 166860,
-    "buyPriceUsd": 1647.8,
-    "sellPriceUsd": 1668.6,
+    "buyPrice": 178958,
+    "sellPrice": 188440,
+    "buyPriceUsd": 107.16,
+    "sellPriceUsd": 112.17,
     "priceCalculationMode": "usd_rate",
     "unit": 100,
     "unitNameAr": "لكل 100 يورو",
     "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": false
+    "lastUpdated": "04:57 م",
+    "enabled": true
+  },
+  {
+    "id": "gbp",
+    "code": "GBP",
+    "nameAr": "جنيه إسترليني",
+    "nameEn": "British Pound",
+    "flag": "🇬🇧",
+    "buyPrice": 195006,
+    "sellPrice": 196420,
+    "buyPriceUsd": 116.77,
+    "sellPriceUsd": 116.92,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "لكل 100 باوند",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true
   },
   {
     "id": "aed",
@@ -52,16 +105,85 @@ export const initialCurrencies: CurrencyItem[] = [
     "nameAr": "درهم اماراتي",
     "nameEn": "UAE Dirham",
     "flag": "🇦🇪",
-    "buyPrice": 41580,
-    "sellPrice": 42024,
-    "buyPriceUsd": 415.8,
-    "sellPriceUsd": 420.24,
+    "buyPrice": 178690,
+    "sellPrice": 181980,
+    "buyPriceUsd": 107.0,
+    "sellPriceUsd": 108.32,
     "priceCalculationMode": "usd_rate",
     "unit": 100,
     "unitNameAr": "لكل 100 درهم",
     "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": false
+    "lastUpdated": "04:57 م",
+    "enabled": true
+  },
+  {
+    "id": "jod",
+    "code": "JOD",
+    "nameAr": "دينار أردني",
+    "nameEn": "Jordanian Dinar",
+    "flag": "🇯🇴",
+    "buyPrice": 215998,
+    "sellPrice": 217854,
+    "buyPriceUsd": 129.34,
+    "sellPriceUsd": 129.68,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "100 دينار أردني",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true
+  },
+  {
+    "id": "qar",
+    "code": "QAR",
+    "nameAr": "ريال قطري",
+    "nameEn": "Qatari Riyal",
+    "flag": "🇶🇦",
+    "buyPrice": 42001,
+    "sellPrice": 42378,
+    "buyPriceUsd": 25.15,
+    "sellPriceUsd": 25.23,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "100 ريال",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true,
+    "isGold": false
+  },
+  {
+    "id": "kwd",
+    "code": "KWD",
+    "nameAr": "دينار كويتي",
+    "nameEn": "Kuwaiti Dinar",
+    "flag": "🇰🇼",
+    "buyPrice": 499998,
+    "sellPrice": 503512,
+    "buyPriceUsd": 299.4,
+    "sellPriceUsd": 299.71,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "100 دينار كويتي",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true
+  },
+  {
+    "id": "sar",
+    "code": "SAR",
+    "nameAr": "ريال سعودي",
+    "nameEn": "Saudi Riyal",
+    "flag": "🇸🇦",
+    "buyPrice": 40999,
+    "sellPrice": 41384,
+    "buyPriceUsd": 24.55,
+    "sellPriceUsd": 24.63,
+    "priceCalculationMode": "usd_rate",
+    "unit": 100,
+    "unitNameAr": "لكل 100 ريال",
+    "trend": "stable",
+    "lastUpdated": "04:57 م",
+    "enabled": true
   },
   {
     "id": "cad",
@@ -81,40 +203,6 @@ export const initialCurrencies: CurrencyItem[] = [
     "enabled": false
   },
   {
-    "id": "sar",
-    "code": "SAR",
-    "nameAr": "ريال سعودي",
-    "nameEn": "Saudi Riyal",
-    "flag": "🇸🇦",
-    "buyPrice": 40800,
-    "sellPrice": 41300,
-    "buyPriceUsd": 408,
-    "sellPriceUsd": 413,
-    "priceCalculationMode": "usd_rate",
-    "unit": 100,
-    "unitNameAr": "لكل 100 ريال",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": false
-  },
-  {
-    "id": "jod",
-    "code": "JOD",
-    "nameAr": "دينار أردني",
-    "nameEn": "Jordanian Dinar",
-    "flag": "🇯🇴",
-    "buyPrice": 2140,
-    "sellPrice": 2180,
-    "buyPriceUsd": 21.4,
-    "sellPriceUsd": 21.8,
-    "priceCalculationMode": "usd_rate",
-    "unit": 1,
-    "unitNameAr": "1 دينار أردني",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": false
-  },
-  {
     "id": "syp",
     "code": "SYP",
     "nameAr": "ليرة سورية",
@@ -129,7 +217,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "1000 ليرة",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true
+    "enabled": false
   },
   {
     "id": "try",
@@ -146,7 +234,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "لكل 100 ليرة",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true
+    "enabled": false
   },
   {
     "id": "aud",
@@ -163,41 +251,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "لكل 100 دولار أسترالي",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true
-  },
-  {
-    "id": "gbp",
-    "code": "GBP",
-    "nameAr": "جنيه استرليني",
-    "nameEn": "British Pound",
-    "flag": "🇬🇧",
-    "buyPrice": 194000,
-    "sellPrice": 196500,
-    "buyPriceUsd": 1940,
-    "sellPriceUsd": 1965,
-    "priceCalculationMode": "usd_rate",
-    "unit": 100,
-    "unitNameAr": "لكل 100 باوند",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": true
-  },
-  {
-    "id": "kwd",
-    "code": "KWD",
-    "nameAr": "دينار كويتي",
-    "nameEn": "Kuwaiti Dinar",
-    "flag": "🇰🇼",
-    "buyPrice": 4950,
-    "sellPrice": 5050,
-    "buyPriceUsd": 49.5,
-    "sellPriceUsd": 50.5,
-    "priceCalculationMode": "usd_rate",
-    "unit": 1,
-    "unitNameAr": "1 دينار كويتي",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": true
+    "enabled": false
   },
   {
     "id": "irr",
@@ -214,7 +268,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "100 الف تومان",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true
+    "enabled": false
   },
   {
     "id": "chf",
@@ -231,25 +285,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "لكل 100 فرنك",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true
-  },
-  {
-    "id": "qar",
-    "code": "QAR",
-    "nameAr": "ريال قطري",
-    "nameEn": "Qatari Riyal",
-    "flag": "🇶🇦",
-    "buyPrice": 42100,
-    "sellPrice": 42600,
-    "buyPriceUsd": 27.34,
-    "sellPriceUsd": 27.57,
-    "priceCalculationMode": "usd_rate",
-    "unit": 100,
-    "unitNameAr": "100 ريال",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": true,
-    "isGold": false
+    "enabled": false
   },
   {
     "id": "bhd",
@@ -266,25 +302,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "100 دينار",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true,
-    "isGold": false
-  },
-  {
-    "id": "omr",
-    "code": "OMR",
-    "nameAr": "ريال عماني",
-    "nameEn": "Omani Rial",
-    "flag": "🇴🇲",
-    "buyPrice": 399000,
-    "sellPrice": 404000,
-    "buyPriceUsd": 259.09,
-    "sellPriceUsd": 261.49,
-    "priceCalculationMode": "usd_rate",
-    "unit": 100,
-    "unitNameAr": "100 ريال",
-    "trend": "stable",
-    "lastUpdated": "10:30 ص",
-    "enabled": true,
+    "enabled": false,
     "isGold": false
   },
   {
@@ -302,7 +320,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "100 جنيه",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true,
+    "enabled": false,
     "isGold": false
   },
   {
@@ -320,7 +338,7 @@ export const initialCurrencies: CurrencyItem[] = [
     "unitNameAr": "100 ألف ليرة",
     "trend": "stable",
     "lastUpdated": "10:30 ص",
-    "enabled": true,
+    "enabled": false,
     "isGold": false
   },
   {

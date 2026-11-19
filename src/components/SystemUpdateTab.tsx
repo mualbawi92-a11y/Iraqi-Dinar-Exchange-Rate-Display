@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
-  Package, 
   UploadCloud, 
   CheckCircle2, 
   AlertCircle, 
@@ -196,11 +195,7 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     setCloudStatus(null);
     try {
       const baseUrl = getActiveApiBaseUrl();
-      const res = await fetch(`${baseUrl}/api/system/check-cloud-updates`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cloudUrl: DEFAULT_CLOUD_URL })
-      });
+      const res = await fetch(`${baseUrl}/api/system/cloud-check?cloudUrl=${encodeURIComponent(DEFAULT_CLOUD_URL)}`);
       if (res.ok) {
         const data = await res.json();
         setCloudStatus(data);
@@ -211,6 +206,33 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
       setCloudStatus({ success: false, cloudConnected: false, hasUpdate: false, error: err?.message });
     } finally {
       setIsCheckingCloud(false);
+    }
+  };
+
+  // Manual 1-Click Server Engine Restart
+  const [isRestartingServer, setIsRestartingServer] = useState<boolean>(false);
+  const handleManualRestartServer = async () => {
+    setIsRestartingServer(true);
+    setErrorMessage(null);
+    try {
+      const baseUrl = getActiveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/api/system/restart`, { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        handleUpdateCompleted({
+          message: data.message || 'جاري إعادة تشغيل محرك السيرفر لتفعيل آخر التحديثات...',
+          restarting: data.restarting !== false,
+        });
+      } else {
+        setErrorMessage(
+          data?.error ||
+            'النسخة الحالية بالذاكرة أقدم من ميزة إعادة التشغيل التلقائي — قم بتشغيل ملف (تحديث_وتشغيل_السيرفر_تلقائياً.bat) داخل مجلد السيرفر مرة واحدة فقط.'
+        );
+      }
+    } catch (e: any) {
+      setErrorMessage(e?.message || 'تعذر إرسال أمر إعادة التشغيل للسيرفر');
+    } finally {
+      setIsRestartingServer(false);
     }
   };
 
@@ -528,11 +550,19 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
 
     try {
       const baseUrl = getActiveApiBaseUrl();
-      const res = await fetch(`${baseUrl}/api/system/cloud-update`, {
+      let res = await fetch(`${baseUrl}/api/system/cloud-sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cloudUrl: DEFAULT_CLOUD_URL })
       });
+
+      if (res.status === 404) {
+        res = await fetch(`${baseUrl}/api/system/cloud-update`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cloudUrl: DEFAULT_CLOUD_URL })
+        });
+      }
 
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -549,7 +579,12 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
 
   const handleUpdateCompleted = (data: any) => {
     setUploadProgress(100);
-    setStatusStep('تم تثبيت الإصدار الجديد بنجاح! 🚀');
+    const isRestarting = Boolean(data?.restarting);
+    setStatusStep(
+      isRestarting
+        ? 'تم التحديث وجاري إعادة تشغيل محرك السيرفر تلقائياً... 🔄'
+        : 'تم تثبيت الإصدار الجديد بنجاح! 🚀'
+    );
     setSuccessResult({
       message: data.message || 'تم تحديث البرنامج بنجاح مع الحفاظ الكامل على الأسعار والعملات وقاعدة البيانات!',
       version: data.version,
@@ -560,13 +595,23 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
       onUpdateSuccess();
     }
 
-    let count = 4;
+    let count = isRestarting ? 5 : 4;
     setCountdown(count);
-    const timer = setInterval(() => {
+    const baseUrl = getActiveApiBaseUrl();
+    const timer = setInterval(async () => {
       count -= 1;
       setCountdown(count);
       if (count <= 0) {
         clearInterval(timer);
+        if (isRestarting) {
+          for (let i = 0; i < 6; i++) {
+            try {
+              const h = await fetch(`${baseUrl}/api/health`);
+              if (h.ok) break;
+            } catch {}
+            await new Promise((r) => setTimeout(r, 700));
+          }
+        }
         window.location.reload();
       }
     }, 1000);
@@ -636,8 +681,8 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
             </div>
           </div>
 
-          {/* Quick Refresh Status Button */}
-          <div className="flex items-center gap-2 self-end md:self-auto">
+          {/* Quick Refresh Status & Restart Buttons */}
+          <div className="flex items-center gap-2 self-end md:self-auto flex-wrap">
             <button
               type="button"
               onClick={() => { fetchInfo(); handleCheckCloudUpdates(); }}
@@ -647,6 +692,16 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingInfo || isCheckingCloud ? 'animate-spin' : ''}`} />
               <span>فحص الحالة والتحديثات</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleManualRestartServer}
+              disabled={isRestartingServer}
+              className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="إعادة تشغيل محرك السيرفر بالذاكرة فوراً"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} />
+              <span>{isRestartingServer ? 'جاري إعادة التشغيل...' : 'إعادة تشغيل السيرفر'}</span>
             </button>
           </div>
         </div>
@@ -828,33 +883,33 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
       {/* ========================================================================= */}
       {activeSubTab === 'windows_packages' && (
         <div className="space-y-5 animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
             <div>
               <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                 <Crown className="w-5 h-5 text-amber-600" />
-                <span>حزم ومثبتات الويندوز الرسمية (Windows Desktop Installers)</span>
+                <span>حزم ومثبتات الويندوز والتلفزيون</span>
               </h3>
               <p className="text-xs text-slate-500 font-medium mt-1">
-                تنزيل ملفات التثبيت الكاملة لحواسيب الويندوز لتشغيل النظام أوفلاين مع قاعدة البيانات المحلية والسيرفر المدمج.
+                تنزيل مثبتات الويندوز الرسمية وحزم التحديث وتطبيق التلفزيون.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
               
               {/* Card 1: Master Admin Setup (.exe) */}
-              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+              <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-4 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                      <Crown className="w-4 h-4 text-amber-500" />
-                      <span>مثبت الأدمن الرئيسي (.exe)</span>
+                      <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>مثبت الأدمن (.exe)</span>
                     </span>
-                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200 shrink-0">
                       53.0 MB
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                    ملف تثبيت شامل لنظام ويندوز يثبت محرك الأدمن + مثبتات العملاء المدمجة، ويتيح إدارة وتصدير التراخيص والنسخ أوفلاين بالكامل.
+                    مثبت شامل لإدارة وتصدير التراخيص أوفلاين.
                   </p>
                 </div>
 
@@ -862,55 +917,27 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
                   type="button"
                   onClick={handleExportMasterAdmin}
                   disabled={isExportingPackage}
-                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs disabled:opacity-50"
                 >
-                  <ArrowDownToLine className="w-4 h-4 text-amber-400" />
-                  <span>تحميل مثبت الأدمن (.exe) 👑</span>
+                  <ArrowDownToLine className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>تحميل مثبت الأدمن (.exe)</span>
                 </button>
               </div>
 
-              {/* Card 2: Master Admin Package (.zip) */}
-              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+              {/* Card 2: Standalone Client Installer (.exe) */}
+              <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-4 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                      <Package className="w-4 h-4 text-indigo-600" />
-                      <span>حزمة الأدمن المضغوطة (.zip)</span>
+                      <Laptop className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>مثبت العميل (.exe)</span>
                     </span>
-                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
-                      50.5 MB
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                    ملف ZIP مضغوط يحتوي على مثبت الأدمن وسكربتات التشغيل والتشخيص وملف التعليمات، موصى به لتفادي أي حظر أو فحص للمتصفحات.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleExportMasterAdminZip}
-                  disabled={isExportingPackage}
-                  className="w-full py-2.5 px-4 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
-                >
-                  <Download className="w-4 h-4 text-indigo-200" />
-                  <span>تحميل حزمة الأدمن (.zip) 📦</span>
-                </button>
-              </div>
-
-              {/* Card 3: Standalone Client Installer (.exe) */}
-              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                      <Laptop className="w-4 h-4 text-emerald-600" />
-                      <span>مثبت نسخة العميل المباشر (.exe)</span>
-                    </span>
-                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200 shrink-0">
                       26.4 MB
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                    مثبت نسخة العميل القياسية بدون لوحة الإدارة، يثبت البرنامج كشاشة أسعار مع فترة تجريبية 30 يوماً ويطلب كود التفعيل بعد انتهاء المدة.
+                    شاشة أسعار للعملاء بفترة تجريبية 30 يوماً.
                   </p>
                 </div>
 
@@ -918,27 +945,27 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
                   type="button"
                   onClick={handleExportClientInstaller}
                   disabled={isExportingPackage}
-                  className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                  className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs disabled:opacity-50"
                 >
-                  <Download className="w-4 h-4 text-emerald-200" />
-                  <span>تحميل مثبت العميل (.exe) 💻</span>
+                  <Download className="w-4 h-4 text-emerald-200 shrink-0" />
+                  <span>تحميل مثبت العميل (.exe)</span>
                 </button>
               </div>
 
-              {/* Card 4: Software Update Bundle (.zip) */}
-              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-3.5 flex flex-col justify-between">
+              {/* Card 3: Software Update Bundle (.zip) */}
+              <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-300 transition space-y-4 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                      <FileArchive className="w-4 h-4 text-[#004d2e]" />
-                      <span>حزمة التحديث البرمجي للتوزيع (.zip)</span>
+                      <FileArchive className="w-4 h-4 text-[#004d2e] shrink-0" />
+                      <span>حزمة التحديث (.zip)</span>
                     </span>
-                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                    <span className="text-[11px] font-mono font-bold text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200 shrink-0">
                       2.5 MB
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-2 leading-relaxed">
-                    حزمة خفيفة تحتوي على ملفات التحديث البرمجية فقط، تُستخدم لترقية البرامج المثبتة عند الزبائن أو الأجهزة دون إعادة التثبيت.
+                    ملفات التحديث البرمجية لترقية نسخ العملاء.
                   </p>
                 </div>
 
@@ -946,74 +973,74 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
                   type="button"
                   onClick={handleExportUpdatePackage}
                   disabled={isExportingPackage}
-                  className="w-full py-2.5 px-4 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs"
+                  className="w-full py-2.5 px-4 bg-[#004d2e] hover:bg-[#003822] text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-xs disabled:opacity-50"
                 >
                   {isExportingPackage ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin text-emerald-300" />
-                      <span>جاري تصدير الحزمة...</span>
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-300 shrink-0" />
+                      <span>جاري التصدير...</span>
                     </>
                   ) : (
                     <>
-                      <Download className="w-4 h-4 text-emerald-300" />
-                      <span>تصدير حزمة التحديث (v{systemInfo?.version || 103}) ⚡</span>
+                      <Download className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span>تصدير حزمة التحديث (v{systemInfo?.version || 103})</span>
                     </>
                   )}
                 </button>
               </div>
 
-              {/* Card 5: Android TV APK for Hisense & Android TV Screens */}
-              <div className="p-5 rounded-2xl border-2 border-sky-300 bg-gradient-to-br from-sky-50/80 via-blue-50/40 to-white hover:border-sky-400 transition space-y-3.5 flex flex-col justify-between shadow-xs md:col-span-2">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
-                      <Tv className="w-4 h-4 text-sky-600" />
-                      <span>تطبيق التلفزيون الذكي المستقل (Android TV APK)</span>
-                    </span>
-                    <span className="text-[11px] font-mono font-bold text-sky-700 bg-sky-100/90 px-2.5 py-0.5 rounded-md border border-sky-200">
-                      Hisense / Android TV (1.4 MB)
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-700 mt-2 leading-relaxed">
-                    ملف APK جاهز وموقّع للتثبيت المباشر عبر فلاش USB على شاشات تلفزيون Hisense و Android TV. يحتوي على شاشة عرض الأسعار المباشرة فقط بدون لوحة تحكم، مع دعم الريموت كونترول والبحث التلقائي عن الـ API في الشبكة وحظر برنامج الحسابات.
-                  </p>
-
-                  {/* Branch / Company Customization Selector */}
-                  <div className="bg-sky-100/60 p-3 rounded-xl border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mt-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-black text-sky-950">تخصيص ملف الـ APK لفرع معين:</span>
+              {/* Card 4: Android TV APK for Hisense & Android TV Screens */}
+              <div className="p-4 sm:p-5 rounded-2xl border border-sky-300 bg-gradient-to-br from-sky-50/80 via-blue-50/40 to-white hover:border-sky-400 transition space-y-4 flex flex-col justify-between shadow-xs md:col-span-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                        <Tv className="w-4 h-4 text-sky-600 shrink-0" />
+                        <span>تطبيق التلفزيون الذكي (Android TV APK)</span>
+                      </span>
+                      <span className="text-[11px] font-mono font-bold text-sky-700 bg-sky-100/90 px-2 py-0.5 rounded-md border border-sky-200">
+                        Hisense / Android TV · 1.4 MB
+                      </span>
                     </div>
+                    <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                      ملف APK جاهز للتثبيت عبر USB لشاشات Android TV و Hisense.
+                    </p>
+                  </div>
+
+                  {/* Branch Selector */}
+                  <div className="flex items-center gap-2 bg-sky-100/60 px-3 py-2 rounded-xl border border-sky-200 shrink-0">
+                    <span className="text-xs font-black text-sky-950 whitespace-nowrap">الفرع:</span>
                     <select
                       value={apkTargetBranch}
                       onChange={(e) => setApkTargetBranch(e.target.value)}
-                      className="bg-white border border-sky-300 rounded-lg px-3 py-1.5 text-xs font-bold text-sky-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 shadow-2xs cursor-pointer"
+                      className="bg-white border border-sky-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-sky-900 focus:outline-hidden focus:ring-2 focus:ring-sky-500 shadow-2xs cursor-pointer"
                     >
-                      <option value="all">النسخة العامة (لجميع الفروع مع إمكانية التبديل بالريموت)</option>
+                      <option value="all">النسخة العامة (جميع الفروع)</option>
                       {availableBranches.map((b) => (
                         <option key={b.slug} value={b.slug}>
-                          فرع: {b.name} ({b.slug})
+                          {b.name} ({b.slug})
                         </option>
                       ))}
                     </select>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-1 flex-wrap sm:flex-nowrap">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setIsCustomTvApkModalOpen(true)}
-                    className="flex-1 py-3 px-4 bg-gradient-to-r from-sky-600 via-blue-600 to-sky-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-md hover:shadow-sky-500/20"
+                    className="flex-1 py-2.5 px-4 bg-gradient-to-r from-sky-600 via-blue-600 to-sky-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-sm"
                   >
-                    <Tv className="w-4 h-4 text-sky-200" />
-                    <span>تصدير وتخصيص تطبيق التلفزيون (برابط الشاشة والفرع) 📺</span>
+                    <Tv className="w-4 h-4 text-sky-200 shrink-0" />
+                    <span>تخصيص وتصدير تطبيق التلفزيون</span>
                   </button>
                   <a
                     href="/ATAA-Rates-TV.apk"
                     download="ATAA-Rates-TV.apk"
-                    className="px-4 py-3 bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shrink-0"
+                    className="sm:w-56 py-2.5 px-4 bg-white hover:bg-sky-50 text-sky-900 border border-sky-300 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer active:scale-95 shrink-0"
                     title="تنزيل مباشر للنسخة العامة (USB)"
                   >
-                    <ArrowDownToLine className="w-4 h-4 text-sky-700" />
+                    <ArrowDownToLine className="w-4 h-4 text-sky-700 shrink-0" />
                     <span>تنزيل النسخة العامة</span>
                   </a>
                 </div>

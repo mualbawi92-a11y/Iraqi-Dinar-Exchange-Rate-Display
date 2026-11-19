@@ -4,7 +4,7 @@
  * Automatically fails over to Cloud Platform mirror if a local desktop server returns 500/404.
  */
 
-const CLOUD_FALLBACK_BASE = 'https://ais-dev-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app';
+const CLOUD_FALLBACK_BASE = 'https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app';
 
 export async function downloadAuthenticatedBlob(
   url: string,
@@ -12,109 +12,122 @@ export async function downloadAuthenticatedBlob(
   onProgress?: (percent: number, loadedMb: string, totalMb: string) => void,
   explicitFallbackUrl?: string
 ): Promise<void> {
-  // Determine automatic cloud fallback url if running on local/custom server (not on cloud platform)
-  let calculatedFallbackUrl = explicitFallbackUrl;
-  if (typeof window !== 'undefined') {
-    const isCloudPlatform = window.location.hostname.includes('run.app') || window.location.hostname.includes('aistudio');
-    if (!isCloudPlatform) {
-      const pathOnly = url.startsWith('http') ? new URL(url).pathname + new URL(url).search : url;
-      calculatedFallbackUrl = `${CLOUD_FALLBACK_BASE}${pathOnly.startsWith('/') ? '' : '/'}${pathOnly}`;
-    }
+  // Determine candidate mirrors to try if local server does not have the binary
+  const mirrors: string[] = [];
+  
+  // 1. Direct requested URL
+  mirrors.push(url);
+
+  // 2. If client setup requested, add direct static paths which Express serves immediately
+  const isClientSetup = fallbackFilename.toLowerCase().includes('client') || fallbackFilename.includes('العميل') || fallbackFilename.includes('الصرف');
+  const isMasterSetup = fallbackFilename.toLowerCase().includes('master') || fallbackFilename.includes('أدمن') || fallbackFilename.includes('setup');
+
+  if (isClientSetup) {
+    mirrors.push('/downloads/ATAA-Rates-Client-Setup.exe');
+    mirrors.push('https://ataarates.net/downloads/ATAA-Rates-Client-Setup.exe');
+    mirrors.push(`${CLOUD_FALLBACK_BASE}/downloads/ATAA-Rates-Client-Setup.exe`);
+    mirrors.push(`${CLOUD_FALLBACK_BASE}/api/system/licenses/download-client-setup/generic`);
+  } else if (isMasterSetup) {
+    mirrors.push('/downloads/ATAA-Rates-Setup.exe');
+    mirrors.push('https://ataarates.net/downloads/ATAA-Rates-Setup.exe');
+    mirrors.push(`${CLOUD_FALLBACK_BASE}/downloads/ATAA-Rates-Setup.exe`);
   }
 
-  let response: Response | null = null;
+  if (explicitFallbackUrl && !mirrors.includes(explicitFallbackUrl)) {
+    mirrors.push(explicitFallbackUrl);
+  }
+
+  let finalBlob: Blob | null = null;
+  let finalContentType = '';
+  let finalFilename = fallbackFilename;
   let lastError: any = null;
 
-  try {
-    response = await fetch(url, {
-      credentials: 'same-origin',
-    });
-    // If not OK (e.g. 500 or 404) and fallback available, try fallback
-    if (!response.ok && calculatedFallbackUrl) {
-      console.warn(`[Downloader] Primary URL returned status ${response.status}. Attempting cloud mirror: ${calculatedFallbackUrl}`);
-      try {
-        const fallbackRes = await fetch(calculatedFallbackUrl);
-        if (fallbackRes.ok) {
-          response = fallbackRes;
+  for (const targetUrl of mirrors) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      try { controller.abort('timeout'); } catch { controller.abort(); }
+    }, 15000);
+    try {
+      const res = await fetch(targetUrl, {
+        signal: controller.signal,
+        credentials: targetUrl.startsWith('http') ? 'omit' : 'same-origin'
+      });
+
+      if (!res.ok) continue;
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        continue;
+      }
+
+      // Check header filename if present
+      const disposition = res.headers.get('content-disposition');
+      if (disposition && disposition.includes('filename=')) {
+        const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+        if (match && match[1]) {
+          try {
+            finalFilename = decodeURIComponent(match[1].trim());
+          } catch {
+            finalFilename = match[1].trim();
+          }
         }
-      } catch (fbErr) {
-        console.warn('[Downloader] Fallback fetch failed:', fbErr);
       }
-    }
-  } catch (netErr: any) {
-    lastError = netErr;
-    if (calculatedFallbackUrl) {
-      console.warn(`[Downloader] Network error on primary URL. Attempting cloud mirror: ${calculatedFallbackUrl}`, netErr);
-      try {
-        response = await fetch(calculatedFallbackUrl);
-      } catch (fbErr) {
-        lastError = fbErr;
+
+      const contentLength = res.headers.get('content-length');
+      const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
+
+      let blob: Blob;
+      if (res.body && totalBytes > 0 && onProgress) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let receivedBytes = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            receivedBytes += value.length;
+            const percent = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
+            const loadedMb = (receivedBytes / (1024 * 1024)).toFixed(1);
+            const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+            onProgress(percent, loadedMb, totalMb);
+          }
+        }
+        blob = new Blob(chunks, { type: contentType || 'application/octet-stream' });
+      } else {
+        blob = await res.blob();
       }
-    }
-  }
 
-  if (!response || !response.ok) {
-    const statusMsg = response ? `كود الخطأ: ${response.status}` : (lastError?.message || 'تعذر الاتصال');
-    throw new Error(`فشل التحميل من السيرفر (${statusMsg})`);
-  }
-
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('text/html')) {
-    throw new Error('استلم المتصفح صفحة HTML بدلاً من ملف التثبيت الثنائي. يرجى التأكد من اتصالك.');
-  }
-
-  // Get filename from Content-Disposition if present
-  let filename = fallbackFilename;
-  const disposition = response.headers.get('content-disposition');
-  if (disposition && disposition.includes('filename=')) {
-    const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
-    if (match && match[1]) {
-      try {
-        filename = decodeURIComponent(match[1].trim());
-      } catch {
-        filename = match[1].trim();
+      // If the file is valid and not a tiny 10KB skeleton error, accept it!
+      if (blob.size >= 50000 || (!fallbackFilename.endsWith('.exe') && !fallbackFilename.endsWith('.zip'))) {
+        finalBlob = blob;
+        finalContentType = contentType;
+        break;
+      } else {
+        console.warn(`[Downloader] Mirror ${targetUrl} returned small file (${blob.size} bytes). Trying next mirror...`);
       }
+    } catch (err: any) {
+      lastError = err;
+      console.warn(`[Downloader] Attempt on ${targetUrl} failed:`, err);
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  const contentLength = response.headers.get('content-length');
-  const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
-
-  let blob: Blob;
-
-  if (response.body && totalBytes > 0 && onProgress) {
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let receivedBytes = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        receivedBytes += value.length;
-        const percent = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
-        const loadedMb = (receivedBytes / (1024 * 1024)).toFixed(1);
-        const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
-        onProgress(percent, loadedMb, totalMb);
-      }
-    }
-
-    blob = new Blob(chunks, { type: contentType || 'application/octet-stream' });
-  } else {
-    blob = await response.blob();
+  if (!finalBlob) {
+    const rawMsg = typeof lastError === 'string' ? lastError : (lastError?.message || '');
+    const errorMsg = (lastError?.name === 'AbortError' || rawMsg.toLowerCase().includes('abort'))
+      ? '(انتهت مهلة التحميل)'
+      : (rawMsg ? `(${rawMsg})` : '');
+    throw new Error(`تعذر تنزيل ملف المثبت بالكامل ${errorMsg}. يرجى استخدام زر "تحميل مثبت العميل المباشر" أو التأكد من اتصال الإنترنت.`);
   }
 
-  // Safety check: ensure file is not a tiny 1KB corrupted error page
-  if (blob.size < 50000 && (fallbackFilename.endsWith('.exe') || fallbackFilename.endsWith('.zip'))) {
-    throw new Error(`حجم الملف المحمل صغير جداً (${(blob.size / 1024).toFixed(1)} KB) وغير مكتمل.`);
-  }
-
-  // Create local memory blob URL
-  const blobUrl = window.URL.createObjectURL(blob);
+  // Create local memory blob URL and trigger download
+  const blobUrl = window.URL.createObjectURL(finalBlob);
   const a = document.createElement('a');
   a.href = blobUrl;
-  a.download = filename;
+  a.download = finalFilename;
   document.body.appendChild(a);
   a.click();
 
@@ -123,5 +136,5 @@ export async function downloadAuthenticatedBlob(
       document.body.removeChild(a);
     }
     window.URL.revokeObjectURL(blobUrl);
-  }, 2000);
+  }, 2500);
 }

@@ -18,22 +18,100 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 interface PwaMobileInstallGuideProps {
-  currentViewName?: string; // e.g., 'شاشة الأسعار' or 'لوحة التحكم'
+  currentViewName?: string; // e.g., 'شاشة الأسعار'
 }
+
+// Strict check: Only returns true for actual handheld mobile phones in portrait mode with touch screen
+export const isHandheldMobilePhone = (): boolean => {
+  if (typeof window === 'undefined') return false;
+
+  const ua = (navigator.userAgent || '').toLowerCase();
+  const search = window.location.search || '';
+  const pathname = window.location.pathname || '';
+  const hash = (window.location.hash || '').toLowerCase();
+
+  // 0. Hard block: Never display mobile guide on display routes, landscape screens, or TV boards
+  if (
+    hash.includes('display') || 
+    hash.includes('tv') ||
+    pathname.includes('/tv') ||
+    pathname.includes('/display')
+  ) {
+    return false;
+  }
+
+  // 1. Local files & APK indicators
+  if (
+    window.location.protocol === 'file:' ||
+    window.location.href.includes('android_asset') ||
+    Boolean((window as any).__IS_TV_APK__) ||
+    (typeof document !== 'undefined' && document.body.classList.contains('is-android-tv-apk'))
+  ) {
+    return false;
+  }
+
+  // 2. Query parameters indicating Android TV, Smart TV, or custom display screen
+  if (
+    search.includes('app=android_tv') ||
+    search.includes('tv=true') ||
+    search.includes('tv=1') ||
+    search.includes('screen=tv') ||
+    search.includes('device=tv') ||
+    search.includes('device=desktop') ||
+    pathname.includes('/tv')
+  ) {
+    return false;
+  }
+
+  // 3. Any TV user agent keyword
+  const tvKeywords = [
+    'tv', 'googletv', 'smarttv', 'smart-tv', 'appletv', 'crkey', 'tizen', 
+    'webos', 'tcl', 'bravia', 'hisense', 'mitv', 'firetv', 'aftt', 'aftm', 
+    'aftb', 'hbbtv', 'box', 'netcast', 'viera', 'roku', 'large-screen', 'ataaratestv'
+  ];
+  if (tvKeywords.some(kw => ua.includes(kw))) {
+    return false;
+  }
+
+  // 4. Must have a real physical touchscreen
+  const hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  if (!hasTouch) {
+    return false;
+  }
+
+  // 5. Must be in portrait mode (width < height) with width <= 500px
+  // TVs, desktop monitors, and horizontal displays are ALWAYS landscape (width >= height)
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (width >= height || width > 500) {
+    return false;
+  }
+
+  // 6. Must be an iOS iPhone/iPod or Android mobile phone
+  const isIPhone = /iphone|ipod/.test(ua);
+  const isAndroidMobile = /android/.test(ua) && /mobile/.test(ua);
+
+  return isIPhone || isAndroidMobile;
+};
 
 export const PwaMobileInstallGuide: React.FC<PwaMobileInstallGuideProps> = ({
   currentViewName = 'شاشة الأسعار',
 }) => {
+  // Hard early exit if this is TV, APK, Desktop, or landscape screen
+  if (!isHandheldMobilePhone()) {
+    return null;
+  }
+
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(false);
-  const [isMobile, setIsMobile] = useState<boolean>(false);
+  const [isMobile, setIsMobile] = useState<boolean>(true);
   const [isIOS, setIsIOS] = useState<boolean>(false);
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'ios' | 'android'>('android');
   const [installSuccess, setInstallSuccess] = useState<boolean>(false);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !isHandheldMobilePhone()) return;
 
     // Detect standalone mode (already running as installed PWA app)
     const checkStandalone = () => {
@@ -45,14 +123,8 @@ export const PwaMobileInstallGuide: React.FC<PwaMobileInstallGuideProps> = ({
     const standalone = checkStandalone();
     setIsStandalone(standalone);
 
-    // Detect mobile device
     const ua = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const isAndroidDevice = /android/.test(ua);
-    const isMobileViewport = window.innerWidth <= 768;
-    const isMobileDevice = isIOSDevice || isAndroidDevice || isMobileViewport;
-
-    setIsMobile(isMobileDevice);
+    const isIOSDevice = /iphone|ipod/.test(ua);
     setIsIOS(isIOSDevice);
     setActiveTab(isIOSDevice ? 'ios' : 'android');
 
@@ -71,17 +143,6 @@ export const PwaMobileInstallGuide: React.FC<PwaMobileInstallGuideProps> = ({
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
-
-    // Auto-prompt on mobile if not already dismissed in this session
-    if (isMobileDevice && !standalone) {
-      const dismissed = sessionStorage.getItem('pwa_mobile_guide_dismissed');
-      if (!dismissed) {
-        const timer = setTimeout(() => {
-          setIsOpen(true);
-        }, 1200);
-        return () => clearTimeout(timer);
-      }
-    }
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);

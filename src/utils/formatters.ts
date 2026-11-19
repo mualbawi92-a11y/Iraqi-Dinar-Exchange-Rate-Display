@@ -84,8 +84,24 @@ export const loadSavedData = <T>(key: string, fallback: T): T => {
 
 export const saveLocalData = <T>(key: string, data: T): void => {
   try {
+    if (key === 'shop_info_v60' && data && typeof data === 'object') {
+      const shop = data as any;
+      if (shop.adsConfig && Array.isArray(shop.adsConfig.ads)) {
+        // Strip huge inline base64 from local storage cache to guarantee it never exceeds 5MB browser quota
+        const safeAds = shop.adsConfig.ads.map((ad: any) => {
+          if (ad && typeof ad.url === 'string' && ad.url.startsWith('data:') && ad.url.length > 300000) {
+            // Keep preview prefix without blowing localStorage quota
+            return { ...ad, url: ad.url.substring(0, 100) };
+          }
+          return ad;
+        });
+        const safeShop = { ...shop, adsConfig: { ...shop.adsConfig, ads: safeAds } };
+        localStorage.setItem(key, JSON.stringify(safeShop));
+        return;
+      }
+    }
     localStorage.setItem(key, JSON.stringify(data));
   } catch (e) {
-    console.error(`Failed to save ${key} to localStorage:`, e);
+    console.warn(`Failed to save ${key} to localStorage (quota or disabled):`, e);
   }
 };

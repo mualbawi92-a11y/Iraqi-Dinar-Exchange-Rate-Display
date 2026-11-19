@@ -148,46 +148,17 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 flex flex-col justify-center items-center p-4 sm:p-6 dir-rtl select-none relative overflow-hidden font-fam-cairo">
+    <div className="w-full h-full min-h-0 bg-slate-900 overflow-y-auto overscroll-y-contain dir-rtl select-none relative font-fam-cairo" style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}>
+      <div
+        style={{
+          paddingTop: 'max(calc(env(safe-area-inset-top, 0px) + 12px), 16px)',
+          paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 12px), 20px)',
+        }}
+        className="min-h-full w-full flex flex-col justify-center items-center px-4 sm:px-6 relative"
+      >
       {/* Background Decorative Rings */}
       <div className="absolute top-0 right-1/4 w-96 h-96 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none"></div>
       <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none"></div>
-
-      {/* Top Header / Back Button */}
-      <div className="w-full max-w-md mb-2 flex items-center justify-between z-10">
-        <button
-          onClick={onBackToDisplay}
-          className="flex items-center gap-1.5 text-slate-400 hover:text-white bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-        >
-          <Tv className="w-3.5 h-3.5 text-emerald-400" />
-          <span>العودة لشاشة العرض</span>
-        </button>
-
-        <span className="text-[11px] text-slate-500 font-bold">بوابة تسجيل الدخول الآمنة</span>
-      </div>
-
-      {/* Quick Direct Access Banner to Live TV Display Board for Mobile & External Viewers */}
-      <div className="w-full max-w-md mb-3 z-10">
-        <button
-          type="button"
-          onClick={onBackToDisplay}
-          className="w-full bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white p-3 rounded-2xl font-black text-sm shadow-xl flex items-center justify-between border-2 border-emerald-400/50 transition active:scale-98 group cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-              <Tv className="w-4 h-4 text-white" />
-            </div>
-            <div className="text-right">
-              <div className="text-xs font-black text-white">مشاهدة شاشة أسعار الصرف الحية</div>
-              <div className="text-[10px] text-emerald-100 font-medium">عرض البورصة المباشر فورياً بدون تسجيل دخول</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1 text-xs font-black text-amber-300 group-hover:translate-x-1 transition-transform">
-            <span>فتح الشاشة</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </div>
-        </button>
-      </div>
 
       {/* Main Authentication Card */}
       <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden z-10 animate-in fade-in zoom-in-95 duration-200">
@@ -204,9 +175,6 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({
           <h2 className="text-xl font-black text-white">
             {isPasswordExpiredMode ? 'تعيين كلمة مرور جديدة' : 'تسجيل الدخول للوحة التحكم'}
           </h2>
-          <p className="text-xs text-slate-400 font-medium mt-1">
-            {shopInfo.name || 'شركة عطاء الغري للصرافة'}
-          </p>
         </div>
 
         {/* Card Body */}
@@ -430,6 +398,7 @@ export const AdminLoginScreen: React.FC<AdminLoginScreenProps> = ({
 
       </div>
 
+      </div>
     </div>
   );
 };

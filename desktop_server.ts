@@ -5,7 +5,7 @@ import http from "http";
 import https from "https";
 import crypto from "crypto";
 import os from "os";
-import { exec } from "child_process";
+import { exec, spawn } from "child_process";
 import AdmZip from "adm-zip";
 
 // Determine base execution directory (supports both standard node and pkg executable)
@@ -153,7 +153,7 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 // Enable JSON & binary bodies up to 200MB for update uploads
 app.use(express.json({ limit: '200mb' }));
 app.use(express.urlencoded({ extended: true, limit: '200mb' }));
-app.use(express.raw({ type: ['application/octet-stream', 'application/zip', 'application/x-zip-compressed'], limit: '200mb' }));
+app.use(express.raw({ type: ['application/octet-stream', 'application/zip', 'application/x-zip-compressed', 'video/*', 'image/*'], limit: '500mb' }));
 
 // Safe JSON & Payload size error handler to prevent HTML error responses
 app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -161,12 +161,12 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     if (err.type === 'entity.too.large' || err.status === 413) {
       return res.status(413).json({
         success: false,
-        error: 'حجم ملف التحديث كبير جداً وتجاوز الحد المسموح به (200 ميجابايت).'
+        error: 'حجم الملف المرسل في الطلب الواحد تجاوز الحد المسموح. سيتم استخدام الرفع المجزأ تلقائياً.'
       });
     }
     return res.status(400).json({
       success: false,
-      error: `خطأ في استقبال حزمة التحديث: ${err.message || String(err)}`
+      error: `خطأ في استقبال البيانات: ${err.message || String(err)}`
     });
   }
   next();
@@ -176,7 +176,7 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Filename, X-Update-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Filename, X-Update-Type, X-Upload-Id, X-Chunk-Index, X-Total-Chunks");
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
@@ -619,9 +619,15 @@ app.post("/api/system/test-ssl", async (req, res) => {
   const url = `https://${clean}/api/health`;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
+    const timeoutId = setTimeout(() => {
+      try { controller.abort(new Error('timeout')); } catch { controller.abort(); }
+    }, 6000);
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: controller.signal });
+    } finally {
+      clearTimeout(timeoutId);
+    }
     return res.json({
       success: true,
       testedUrl: url,
@@ -629,10 +635,14 @@ app.post("/api/system/test-ssl", async (req, res) => {
       message: 'تم الاتصال بالدومين الرسمي عبر HTTPS بنجاح!'
     });
   } catch (err: any) {
+    const rawMsg = typeof err === 'string' ? err : (err?.message || '');
+    const isAbort = err?.name === 'AbortError' || rawMsg.toLowerCase().includes('abort') || rawMsg === 'timeout';
     return res.json({
       success: false,
       testedUrl: url,
-      error: err?.message || 'تعذر الوصول المباشر للدومين حالياً'
+      error: isAbort
+        ? `انتهت مهلة فحص HTTPS للدومين (${clean}) - تأكد من فتح المنفذ 443 وتوجيه الدومين نحو السيرفر.`
+        : (rawMsg || 'تعذر الوصول المباشر للدومين حالياً')
     });
   }
 });
@@ -756,6 +766,7 @@ const executeDesktopUpdate = async (buffer: Buffer, filename: string, updateType
     currentState.lastUpdatedTimestamp = Date.now();
     saveStateToDisk();
     broadcastSseUpdate();
+    const willRestart = scheduleDesktopRestartIfNeeded(extractedFiles);
 
     return res.json({
       success: true,
@@ -763,7 +774,8 @@ const executeDesktopUpdate = async (buffer: Buffer, filename: string, updateType
       version: newVersion,
       filesCount: extractedFiles.length,
       skippedCount: skippedFiles.length,
-      totalChecked: totalExamined
+      totalChecked: totalExamined,
+      restarting: willRestart,
     });
   } else {
     const text = buffer.toString('utf-8');
@@ -859,11 +871,56 @@ app.post(["/api/system/update", "/api/system/update/", "/api/update", "/api/upda
   }
 });
 
+const scheduleDesktopRestartIfNeeded = (extractedFiles: string[], forceRestart: boolean = false) => {
+  const backendUpdated = forceRestart || extractedFiles.some((f) => {
+    const lower = String(f || '').toLowerCase();
+    return lower.includes('server.cjs') || lower.endsWith('server.ts') || lower.endsWith('desktop_server.ts') || lower.includes('start_server.js');
+  });
+  if (!backendUpdated) return false;
+
+  if (process.env.ATAA_SUPERVISED === '1') {
+    setTimeout(() => process.exit(75), 1000);
+    return true;
+  }
+
+  // @ts-ignore
+  if (process.pkg) return false;
+
+  const startScript = path.join(BASE_DIR, 'scripts', 'start_server.js');
+  const distBundle = path.join(BASE_DIR, 'dist', 'server.cjs');
+  const nextEntry = fs.existsSync(startScript) ? startScript : distBundle;
+  if (!fs.existsSync(nextEntry)) return false;
+
+  setTimeout(() => {
+    try {
+      const launcherJs = `setTimeout(function(){try{require('child_process').spawn(process.execPath,[${JSON.stringify(nextEntry)}],{cwd:${JSON.stringify(BASE_DIR)},detached:true,stdio:'ignore',windowsHide:true}).unref();}catch(e){}},1400);`;
+      spawn(process.execPath, ['-e', launcherJs], {
+        cwd: BASE_DIR,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
+    } catch {}
+    setTimeout(() => process.exit(0), 250);
+  }, 800);
+  return true;
+};
+
+app.post(["/api/system/restart", "/api/system/restart/"], (_req, res) => {
+  const restarting = scheduleDesktopRestartIfNeeded([], true);
+  return res.json({
+    success: true,
+    restarting,
+    message: restarting ? 'جاري إعادة تشغيل محرك السيرفر تلقائياً...' : 'الرجاء إعادة تشغيل البرنامج لتفعيل التحديث.',
+  });
+});
+
 // Cloud Status and Remote Version Check Endpoint for Desktop Server
-app.get("/api/system/cloud-check", async (req, res) => {
+const handleDesktopCloudCheck = async (req: express.Request, res: express.Response) => {
   try {
     const defaultCloudUrl = "https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app";
-    const cloudUrl = (req.query.cloudUrl ? (req.query.cloudUrl as string) : defaultCloudUrl).replace(/\/+$/, "");
+    const rawCloudUrl = (req.query?.cloudUrl as string) || (req.body?.cloudUrl as string) || defaultCloudUrl;
+    const cloudUrl = rawCloudUrl.replace(/\/+$/, "");
 
     const response = await fetch(`${cloudUrl}/api/system/info`, {
       signal: AbortSignal.timeout(8000),
@@ -894,10 +951,20 @@ app.get("/api/system/cloud-check", async (req, res) => {
       error: `فشل فحص السحابة: ${err.message}`,
     });
   }
-});
+};
+
+app.get("/api/system/cloud-check", handleDesktopCloudCheck);
+app.all(["/api/system/check-cloud-updates", "/api/system/check-cloud-updates/"], handleDesktopCloudCheck);
 
 // Cloud One-Click Direct OTA Sync Endpoint for Desktop Server
-app.post(["/api/system/cloud-sync", "/api/system/cloud-sync/", "/api/cloud-sync", "/api/cloud-sync/"], async (req, res) => {
+app.post([
+  "/api/system/cloud-sync",
+  "/api/system/cloud-sync/",
+  "/api/system/cloud-update",
+  "/api/system/cloud-update/",
+  "/api/cloud-sync",
+  "/api/cloud-sync/",
+], async (req, res) => {
   try {
     const defaultCloudUrl = "https://ais-pre-o6u3ibeckha3ihj7rkr3vf-543727373284.europe-west2.run.app";
     const cloudUrl = (req.body && req.body.cloudUrl ? req.body.cloudUrl : defaultCloudUrl).replace(/\/+$/, "");
@@ -990,12 +1057,14 @@ app.post(["/api/system/cloud-sync", "/api/system/cloud-sync/", "/api/cloud-sync"
     currentState.lastUpdatedTimestamp = Date.now();
     saveStateToDisk();
     broadcastSseUpdate();
+    const willRestart = scheduleDesktopRestartIfNeeded(extractedFiles);
 
     return res.json({
       success: true,
       message: `تم تحديث البرنامج بنجاح من منصة السحابة مباشرة! (${extractedFiles.length} ملف)`,
       version: newVersion,
       filesCount: extractedFiles.length,
+      restarting: willRestart,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: `فشل التحديث السحابي: ${err.message}` });
@@ -1542,6 +1611,140 @@ app.get("/ATAA-Rates-TV.apk", (_req, res) => {
   return res.send(found.buffer);
 });
 
+const ensureDesktopAdsDir = () => {
+  const adsDir = path.join(BASE_DIR, 'public', 'uploads', 'ads');
+  if (!fs.existsSync(adsDir)) {
+    fs.mkdirSync(adsDir, { recursive: true });
+  }
+  return adsDir;
+};
+
+app.use(['/uploads', '/display/uploads', '/admin/uploads'], (req, res, next) => {
+  const uploadsDir = path.join(BASE_DIR, 'public', 'uploads');
+  express.static(uploadsDir, {
+    maxAge: '7d',
+    immutable: true,
+    etag: true,
+    acceptRanges: true,
+    setHeaders: (res, filePath) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+      const lower = filePath.toLowerCase();
+      if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) {
+        res.setHeader('Content-Type', 'video/mp4');
+      } else if (lower.endsWith('.webm')) {
+        res.setHeader('Content-Type', 'video/webm');
+      } else if (lower.endsWith('.mov')) {
+        res.setHeader('Content-Type', 'video/quicktime');
+      } else if (lower.endsWith('.mkv')) {
+        res.setHeader('Content-Type', 'video/x-matroska');
+      }
+    }
+  })(req, res, next);
+});
+
+app.post("/api/upload-ad-media-chunk", (req, res) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  try {
+    const adsDir = ensureDesktopAdsDir();
+    const bodyObj = (!Buffer.isBuffer(req.body) && req.body && typeof req.body === 'object') ? req.body : {};
+    const uploadId = String(req.query.uploadId || req.headers['x-upload-id'] || bodyObj.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const chunkIndex = parseInt(String(req.query.chunkIndex ?? req.headers['x-chunk-index'] ?? bodyObj.chunkIndex ?? '0'), 10);
+    const totalChunks = parseInt(String(req.query.totalChunks ?? req.headers['x-total-chunks'] ?? bodyObj.totalChunks ?? '1'), 10);
+    if (!uploadId || isNaN(chunkIndex) || isNaN(totalChunks) || totalChunks < 1 || chunkIndex < 0 || chunkIndex >= totalChunks) {
+      return res.status(400).json({ success: false, error: 'بيانات تقسيم الرفع غير صالحة' });
+    }
+    let chunkBuffer: Buffer | null = null;
+    if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+      chunkBuffer = req.body;
+    } else if (typeof bodyObj.data === 'string' && bodyObj.data.length > 0) {
+      const commaIdx = bodyObj.data.indexOf(',');
+      const cleanB64 = commaIdx >= 0 ? bodyObj.data.substring(commaIdx + 1) : bodyObj.data;
+      chunkBuffer = Buffer.from(cleanB64, 'base64');
+    }
+    if (!chunkBuffer || chunkBuffer.length === 0) {
+      return res.status(400).json({ success: false, error: 'الجزء المرسل فارغ' });
+    }
+    let originalName = String(req.query.filename || req.headers['x-filename'] || bodyObj.filename || 'ad_video.mp4');
+    try { originalName = decodeURIComponent(originalName); } catch {}
+    originalName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const ext = path.extname(originalName) || '.mp4';
+    const tempFilePath = path.join(adsDir, `.tmp_${uploadId}`);
+    if (chunkIndex === 0) {
+      fs.writeFileSync(tempFilePath, chunkBuffer);
+    } else {
+      fs.appendFileSync(tempFilePath, chunkBuffer);
+    }
+    if (chunkIndex === totalChunks - 1) {
+      const uniqueName = `ad_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
+      const finalPath = path.join(adsDir, uniqueName);
+      fs.renameSync(tempFilePath, finalPath);
+      const finalStat = fs.statSync(finalPath);
+      return res.json({ success: true, completed: true, url: `/uploads/ads/${uniqueName}`, filename: uniqueName, size: finalStat.size });
+    }
+    const stat = fs.statSync(tempFilePath);
+    return res.json({ success: true, completed: false, chunkIndex, receivedBytes: stat.size });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'فشل رفع جزء من الفيديو' });
+  }
+});
+
+app.post("/api/upload-ad-media", (req, res) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  try {
+    const adsDir = ensureDesktopAdsDir();
+    const rawHeaderName = (req.query.filename as string | undefined) || (req.headers['x-filename'] as string | undefined);
+    const body = req.body || {};
+    let originalName = rawHeaderName || body.filename || 'ad_media';
+    try { originalName = decodeURIComponent(originalName); } catch {}
+    originalName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const ext = path.extname(originalName) || (body.type === 'video' ? '.mp4' : '.jpg');
+    const uniqueName = `ad_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
+    const targetFilePath = path.join(adsDir, uniqueName);
+    if (Buffer.isBuffer(req.body) && req.body.length > 0) {
+      fs.writeFileSync(targetFilePath, req.body);
+      return res.json({ success: true, url: `/uploads/ads/${uniqueName}`, filename: uniqueName, size: req.body.length });
+    }
+    const base64Data = body.data as string | undefined;
+    if (base64Data && typeof base64Data === 'string') {
+      const commaIdx = base64Data.indexOf(',');
+      const cleanBase64 = commaIdx >= 0 ? base64Data.substring(commaIdx + 1) : base64Data;
+      const fileBuffer = Buffer.from(cleanBase64, 'base64');
+      fs.writeFileSync(targetFilePath, fileBuffer);
+      return res.json({ success: true, url: `/uploads/ads/${uniqueName}`, filename: uniqueName, size: fileBuffer.length });
+    }
+    return res.status(400).json({ success: false, error: 'No media data provided or empty file' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message || 'Failed to save media' });
+  }
+});
+
+app.get("/api/ad-media-files", (_req, res) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  try {
+    const adsDir = ensureDesktopAdsDir();
+    const files = fs.readdirSync(adsDir).filter(f => !f.startsWith('.tmp_'));
+    const list = files.map(filename => {
+      try {
+        const stat = fs.statSync(path.join(adsDir, filename));
+        const ext = path.extname(filename).toLowerCase();
+        const isVideo = ext === '.mp4' || ext === '.webm' || ext === '.mov' || ext === '.m4v' || ext === '.mkv';
+        return { filename, url: `/uploads/ads/${filename}`, size: stat.size, mtime: stat.mtimeMs, type: isVideo ? 'video' : 'image' };
+      } catch {
+        return null;
+      }
+    }).filter(Boolean).sort((a: any, b: any) => b.mtime - a.mtime);
+    return res.json({ success: true, files: list });
+  } catch (e: any) {
+    return res.status(500).json({ success: false, error: e.message || 'Failed to list ad files' });
+  }
+});
+
 // Serve Static Frontend
 // 1. Check local dist folder next to the exe or cwd
 // 2. Check bundled snapshot __dirname/dist
@@ -1553,17 +1756,216 @@ if (!fs.existsSync(path.join(distPath, 'index.html'))) {
   }
 }
 
-app.use(express.static(distPath));
-app.get('*', (req, res) => {
-  if (req.path.startsWith('/api/')) {
-    return res.status(404).json({ error: 'API endpoint not found' });
+const desktopAssetsDir = path.join(distPath, 'assets');
+if (fs.existsSync(desktopAssetsDir)) {
+  app.use(['/assets', '/display/assets', '/admin/assets'], express.static(desktopAssetsDir));
+}
+
+const isDesktopApkRequest = (req: express.Request): boolean => {
+  const ua = String(req.headers['user-agent'] || '');
+  return ua.includes('AtaaRatesTV');
+};
+
+app.all(['/', '/index.html'], (req, res, next) => {
+  if ((req.method === 'GET' || req.method === 'HEAD') && isDesktopApkRequest(req)) {
+    return next();
+  }
+  return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
+});
+
+const sanitizeDesktopBranchSlug = (slug: string): string => {
+  let s = '';
+  try {
+    s = decodeURIComponent(String(slug || '')).trim().toLowerCase();
+  } catch {
+    s = String(slug || '').trim().toLowerCase();
+  }
+  s = s.replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 60);
+  if (!s || s.replace(/[-_]/g, '').length === 0) return 'main';
+  if (s === '-----') return 'muthanna';
+  return s;
+};
+
+const buildDesktopDynamicManifest = (mode: 'admin' | 'display', rawBranch: string) => {
+  const branchSlug = rawBranch ? sanitizeDesktopBranchSlug(rawBranch) : '';
+  const shopName = currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة';
+
+  const startUrl = mode === 'admin'
+    ? (branchSlug ? `/admin?branch=${encodeURIComponent(branchSlug)}` : '/admin')
+    : (branchSlug ? `/display?branch=${encodeURIComponent(branchSlug)}` : '/display');
+
+  if (mode === 'admin') {
+    return {
+      id: startUrl,
+      name: `لوحة التحكم - ${shopName}`,
+      short_name: 'لوحة التحكم',
+      description: 'لوحة إدارة والتحكم بأسعار الصرف والعملات',
+      start_url: startUrl,
+      scope: '/admin',
+      display: 'standalone',
+      orientation: 'any',
+      dir: 'rtl',
+      lang: 'ar',
+      background_color: '#081426',
+      theme_color: '#0b1f3a',
+      icons: [
+        { src: '/icons/admin-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/icons/admin-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/icons/admin-icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+      ]
+    };
+  }
+
+  return {
+    id: startUrl,
+    name: `شاشة الأسعار - ${shopName}`,
+    short_name: 'أسعار الصرف',
+    description: 'شاشة عرض أسعار الصرف والعملات المباشرة',
+    start_url: startUrl,
+    scope: '/display',
+    display: 'standalone',
+    orientation: 'any',
+    dir: 'rtl',
+    lang: 'ar',
+    background_color: '#0a0f1d',
+    theme_color: '#008751',
+    icons: [
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    ]
+  };
+};
+
+const applyDesktopScopedManifestToHtml = (html: string, req: express.Request): string => {
+  const isAdmin = req.path.startsWith('/admin');
+  const rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+  const branchParam = rawBranch ? `&branch=${encodeURIComponent(sanitizeDesktopBranchSlug(rawBranch))}` : '';
+  const manifestHref = `/api/manifest.json?mode=${isAdmin ? 'admin' : 'display'}${branchParam}`;
+  const shopName = currentState.shopInfo?.name || 'شركة عطاء الغري للصرافة';
+
+  let out = html
+    .replace(/href=(["'])(?:\.?\/)?(?:api\/)?manifest\.json(?:\?[^"']*)?\1/gi, `href="${manifestHref}"`)
+    .replace(/href=(["'])\.?\/favicon\.ico\1/gi, 'href="/favicon.ico"')
+    .replace(
+      /href=(["'])\.?\/icons\/icon-192\.png\1/gi,
+      `href="${isAdmin ? '/icons/admin-icon-192.png' : '/icons/icon-192.png'}"`
+    )
+    .replace(
+      /href=(["'])\.?\/apple-touch-icon\.png\1/gi,
+      `href="${isAdmin ? '/icons/admin-apple-touch-icon.png' : '/apple-touch-icon.png'}"`
+    );
+
+  if (isAdmin) {
+    out = out
+      .replace(/<title>[^<]*<\/title>/i, `<title>لوحة التحكم - ${shopName}</title>`)
+      .replace(
+        /(<meta\s+name=["']apple-mobile-web-app-title["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1لوحة التحكم$2'
+      )
+      .replace(
+        /(<meta\s+name=["']theme-color["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1#0b1f3a$2'
+      )
+      .replace(
+        /(<meta\s+name=["']description["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1لوحة إدارة والتحكم بأسعار الصرف والعملات$2'
+      );
+  } else {
+    out = out
+      .replace(/<title>[^<]*<\/title>/i, `<title>شاشة الأسعار - ${shopName}</title>`)
+      .replace(
+        /(<meta\s+name=["']apple-mobile-web-app-title["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1أسعار الصرف$2'
+      )
+      .replace(
+        /(<meta\s+name=["']theme-color["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1#008751$2'
+      )
+      .replace(
+        /(<meta\s+name=["']description["']\s+content=["'])[^"']*(["'][^>]*>)/i,
+        '$1شاشة عرض أسعار الصرف والعملات المباشرة$2'
+      );
+  }
+  return out;
+};
+
+// Dynamic PWA Web App Manifest: Isolates Display (/display) from Admin (/admin) on Desktop Server
+app.get('/api/manifest.json', (req, res) => {
+  const referer = String(req.headers.referer || '');
+  const mode =
+    req.query.mode === 'admin' || (!req.query.mode && referer.includes('/admin'))
+      ? 'admin'
+      : 'display';
+  let rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+  if (!rawBranch && referer) {
+    try {
+      const refUrl = new URL(referer);
+      rawBranch = refUrl.searchParams.get('branch') || '';
+    } catch {}
+  }
+  const manifest = buildDesktopDynamicManifest(mode, rawBranch);
+
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json(manifest);
+});
+
+app.get(['/manifest.json', '/admin/manifest.json', '/display/manifest.json'], (req, res) => {
+  const referer = String(req.headers.referer || '');
+  const isAdmin =
+    req.path.startsWith('/admin') ||
+    req.query.mode === 'admin' ||
+    (!req.path.startsWith('/display') && referer.includes('/admin'));
+  let rawBranch = typeof req.query.branch === 'string' ? req.query.branch.trim() : '';
+  if (!rawBranch && referer) {
+    try {
+      const refUrl = new URL(referer);
+      rawBranch = refUrl.searchParams.get('branch') || '';
+    } catch {}
+  }
+  const manifest = buildDesktopDynamicManifest(isAdmin ? 'admin' : 'display', rawBranch);
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json(manifest);
+});
+
+app.get('/sw.js', (_req, res, next) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Service-Worker-Allowed', '/');
+  next();
+});
+
+app.use(express.static(distPath, { index: false }));
+
+app.get(['/', '/index.html', '/admin', '/admin/', '/display', '/display/'], (req, res) => {
+  if ((req.path === '/' || req.path === '/index.html') && !isDesktopApkRequest(req)) {
+    return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
   }
   const indexPath = path.join(distPath, 'index.html');
   if (fs.existsSync(indexPath)) {
-    res.sendFile(indexPath);
+    try {
+      const rawHtml = fs.readFileSync(indexPath, 'utf-8');
+      const scopedHtml = applyDesktopScopedManifestToHtml(rawHtml, req);
+      res.status(200).set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate'
+      }).send(scopedHtml);
+    } catch {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(indexPath);
+    }
   } else {
-    res.send(`<h2>الرجاء وضع مجلد dist بجانب ملف التشغيل</h2>`);
+    res.status(500).send(`<h2>الرجاء وضع مجلد dist بجانب ملف التشغيل</h2>`);
   }
+});
+
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'API endpoint not found' });
+  }
+  return res.status(404).type('text/plain; charset=utf-8').send('404 Not Found');
 });
 
 // Helper to get local Wi-Fi / Ethernet IPv4 addresses
@@ -1591,13 +1993,13 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   console.log("==========================================================================");
   console.log(` [✓] السيرفر يعمل بنجاح على المنفذ: ${PORT}`);
   console.log(` [✓] لوحة التحكم على هذا الحاسوب:`);
-  console.log(`     http://localhost:${PORT}`);
+  console.log(`     http://localhost:${PORT}/admin`);
   console.log(` [✓] شاشة العرض للتلفزيون (Smart TV) والموبايل على نفس الشبكة:`);
-  console.log(`     http://${mainIp}:${PORT}#display`);
+  console.log(`     http://${mainIp}:${PORT}/display`);
   if (localIps.length > 1) {
     console.log(` [✓] عناوين IP البديلة للشبكة المحلية:`);
     localIps.slice(1).forEach(ip => {
-      console.log(`     http://${ip}:${PORT}#display`);
+      console.log(`     http://${ip}:${PORT}/display`);
     });
   }
   console.log("==========================================================================");
@@ -1609,7 +2011,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   // Automatically open browser on Windows
   if (process.platform === 'win32') {
     try {
-      exec(`start http://localhost:${PORT}`);
+      exec(`start http://localhost:${PORT}/admin`);
     } catch (e) {}
   }
 });

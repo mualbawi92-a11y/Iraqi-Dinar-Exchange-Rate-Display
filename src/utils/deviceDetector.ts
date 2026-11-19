@@ -49,19 +49,26 @@ export function detectDevice(): DeviceInfo {
     urlDeviceOverride = urlParams.get('device') || urlParams.get('target') || null;
     if (!urlDeviceOverride) {
       if (urlParams.get('mobile') === 'true' || urlParams.get('mobile') === '1') urlDeviceOverride = 'mobile';
-      if (urlParams.get('tv') === 'true' || urlParams.get('tv') === '1') urlDeviceOverride = 'tv';
+      if (urlParams.get('tv') === 'true' || urlParams.get('tv') === '1' || urlParams.get('app') === 'android_tv' || urlParams.get('screen') === 'tv') urlDeviceOverride = 'tv';
       if (urlParams.get('desktop') === 'true' || urlParams.get('desktop') === '1') urlDeviceOverride = 'desktop';
     }
   } catch (e) {}
 
-  // 1. Smart TV Detection
+  const isLocalApk = typeof window !== 'undefined' && (
+    window.location.protocol === 'file:' ||
+    window.location.href.includes('android_asset') ||
+    Boolean((window as any).__IS_TV_APK__)
+  );
+
+  // 1. Smart TV Detection (Including TCL, Hisense, Android TV APK, and TV WebViews)
   const tvKeywords = [
     'smart-tv', 'smarttv', 'googletv', 'appletv', 'hbbtv', 'netcast', 'viera', 
     'nettv', 'roku', 'tizen', 'webos', 'playstation', 'xbox', 'android tv',
-    'bravia', 'hisense', 'mitv', 'aftt', 'aftm', 'aftb', 'firetv', 'crkey'
+    'bravia', 'hisense', 'mitv', 'aftt', 'aftm', 'aftb', 'firetv', 'crkey',
+    'tcl', 'ataaratestv'
   ];
   const isTvUA = tvKeywords.some(keyword => ua.includes(keyword));
-  const isTv = urlDeviceOverride === 'tv' || (urlDeviceOverride !== 'mobile' && isTvUA);
+  const isTv = isLocalApk || urlDeviceOverride === 'tv' || (urlDeviceOverride !== 'mobile' && isTvUA);
 
   // 2. Tablet Detection
   const isIPad = /ipad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -70,10 +77,10 @@ export function detectDevice(): DeviceInfo {
   const isTabletDimension = isTouch && !isTv && width >= 768 && width <= 1024;
   const isTablet = urlDeviceOverride === 'tablet' || (urlDeviceOverride !== 'mobile' && (isTabletUA || isTabletDimension) && !isTv);
 
-  // 3. Mobile Phone Detection
-  const isMobileUA = /iphone|ipod|android.*mobile|windows phone|blackberry|mobile/.test(ua);
-  const isMobileDimension = isTouch && !isTv && !isTablet && (width < 768 || (orientation === 'landscape' && height < 500));
-  const isMobile = urlDeviceOverride === 'mobile' || (urlDeviceOverride !== 'tv' && urlDeviceOverride !== 'desktop' && (isMobileUA || isMobileDimension) && !isTablet && !isTv);
+  // 3. Mobile Phone Detection (Handsets & narrow mobile viewports < 768px, excluding TVs and tablets)
+  const isMobileUA = /iphone|ipod|android.*mobile|windows phone|blackberry/.test(ua) && !isTv;
+  const isMobileDimension = !isTv && !isTablet && width < 768;
+  const isMobile = urlDeviceOverride === 'mobile' || (urlDeviceOverride !== 'tv' && urlDeviceOverride !== 'desktop' && (isMobileUA || isMobileDimension) && !isTablet && !isTv && !isLocalApk);
 
   // 4. Desktop Detection (Fallback if not TV, Tablet, or Mobile)
   const isDesktop = urlDeviceOverride === 'desktop' || (!isTv && !isTablet && !isMobile);
@@ -129,4 +136,35 @@ export function useDeviceDetector(): DeviceInfo {
   }, []);
 
   return deviceInfo;
+}
+
+/**
+ * Checks specifically whether the application is running inside the Android TV APK environment
+ * (or explicit test mode via ?apk=true / ?app=android_tv).
+ */
+export function isTvApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  
+  // 1. Injected global flag by MainActivity.java
+  if (Boolean((window as any).__IS_TV_APK__)) return true;
+
+  // 2. Class injected onto <body> by MainActivity.java
+  if (typeof document !== 'undefined' && document.body?.classList.contains('is-android-tv-apk')) return true;
+
+  // 3. File protocol from assets/www inside APK
+  if (window.location.protocol === 'file:' || window.location.href.includes('android_asset')) return true;
+
+  // 4. Injected User Agent marker in WebView
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('ataaratestv')) return true;
+
+  // 5. Query parameters appended by MainActivity.java or for preview testing
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('app') === 'android_tv' || params.get('apk') === 'true' || params.get('tv_apk') === 'true') {
+      return true;
+    }
+  } catch (e) {}
+
+  return false;
 }

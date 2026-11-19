@@ -1,13 +1,13 @@
 [
   {
-    "name": "الفرع الرئيسي",
+    "name": "شركة عطاء الغري للصرافة",
     "slug": "main",
-    "subtitle": "شركة عطاء الغري للصرافة",
+    "subtitle": "أسعار الصرف والعملات الأجنبية المباشرة",
     "shopInfo": {
-      "name": "الفرع الرئيسي",
-      "subTitle": "شركة عطاء الغري للصرافة",
-      "phone": "0770 123 4567",
-      "location": "النجف - حي السلام",
+      "name": "شركة عطاء الغري للصرافة",
+      "subTitle": "أسعار الصرف والعملات الأجنبية المباشرة",
+      "phone": "0770 123 4567 | 0780 987 6543",
+      "location": "النجف الأشرف - شارع الصادق",
       "tickerText": "ملاحظة: الأسعار متغيرة بحسب حركة البورصة المحلية والأنباء الاقتصادية. يرجى التأكد عند إجراء التحويل.",
       "logoIcon": "Building2",
       "showOfficialRate": false,
@@ -18,7 +18,27 @@
       "fontFamily": "cairo",
       "fontSize": "normal",
       "fontSizePx": 16,
-      "fontWeight": "bold"
+      "fontWeight": "bold",
+      "theme": "black",
+      "adsConfig": {
+        "enabled": true,
+        "intervalMinutes": 10,
+        "intervalSeconds": 600,
+        "playOrder": "sequential",
+        "ads": [
+          {
+            "id": "ad_1794471055035",
+            "title": "إعلان فيديو شركة عطاء الغري",
+            "type": "video",
+            "url": "/uploads/ads/ad_1794471055035_idydw.mp4",
+            "durationSeconds": 0,
+            "fitMode": "cover",
+            "enabled": true,
+            "createdAt": "2026/11/12"
+          }
+        ]
+      },
+      "notes": "__verify_persist__"
     },
     "createdAt": "2026-09-20T09:14:16.000Z"
   },
