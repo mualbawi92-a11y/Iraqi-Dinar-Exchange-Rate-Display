@@ -60,10 +60,13 @@ Section "Client Application" SecMain
   File "../dist/favicon.ico"
   File "../dist/app-icon.png"
   File "../dist/sw.js"
-  File "../dist/web.config"
+  File /nonfatal "../dist/web.config"
+  SetOutPath "$INSTDIR\dist\icons"
+  File /nonfatal "../public/icons/*.png"
   SetOutPath "$INSTDIR\dist\assets"
   File "../dist/assets/*.js"
   File "../dist/assets/*.css"
+  CreateDirectory "$INSTDIR\certs"
   SetOutPath "$INSTDIR"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -87,7 +90,7 @@ Section "Client Application" SecMain
 SectionEnd
 
 Section "Uninstall"
-  ExecShell "" "taskkill" "/F /IM node.exe" SW_HIDE
+  ExecShell "" "powershell" '-NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter ''Name=\"node.exe\"'' | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(''$INSTDIR'', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"' SW_HIDE
   Sleep 500
 
   Delete "$DESKTOP\Exchange Rates.lnk"

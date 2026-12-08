@@ -17,6 +17,7 @@ mkdir -p /tmp/windows_dist/ExchangeRates_App
 cp public/downloads/ExchangeRates_System.exe /tmp/windows_dist/ExchangeRates_App/
 cp -r dist /tmp/windows_dist/ExchangeRates_App/
 mkdir -p /tmp/windows_dist/ExchangeRates_App/data
+mkdir -p /tmp/windows_dist/ExchangeRates_App/certs
 cp data/exchange_rates_database.json /tmp/windows_dist/ExchangeRates_App/data/ 2>/dev/null || true
 
 # Add one-click launcher BAT
@@ -26,11 +27,11 @@ chcp 65001 >nul
 title برنامج إدارة وشاشات عرض أسعار الصرف - العراق
 color 0A
 echo ======================================================================
-echo    جاري تشغيل برنامج إدارة وعرض أسعار الصرف...
+echo    جاري تشغيل برنامج إدارة وعرض أسعار الصرف (Node.js مباشر)...
 echo ======================================================================
 start "" "%~dp0ExchangeRates_System.exe"
 timeout /t 2 >nul
-start http://localhost:3000
+start http://localhost:3000/admin
 exit
 EOF
 
@@ -46,22 +47,18 @@ cat << 'EOF' > /tmp/windows_dist/ExchangeRates_App/README_دليل_التشغي�
    أو ملف الاختصار: تشغيل_البرنامج.bat
 
 2. سيفتح البرنامج تلقائياً في المتصفح على العنوان:
-   http://localhost:3000
+   - لوحة التحكم:  http://localhost:3000/admin
+   - المنفذ المباشر (HTTP + HTTPS معاً): http://localhost:8844/display
 
 ----------------------------------------------------------------------
 طريقة ربط شاشات التلفزيون (Smart TV) والموبايل:
-1. تأكد أن شاشة التلفزيون أو الهاتف متصل بنفس شبكة الواي فاي (Wi-Fi) أو الراوتر الخاص بالمكتب.
-2. انظر لشاشة الدوس (Console) الخاصة بالبرنامج لمعرفة عنوان الـ IP الخاص بحاسوبك، مثل:
-   http://192.168.1.50:3000#display
-3. افتح متصفح الشاشة وأدخل هذا الرابط لتظهر الأسعار محدثة لحظياً بصورة مستمرة.
-
-----------------------------------------------------------------------
-طريقة إضافة شهادة SSL وربط الدومين الخارجي (HTTPS):
-- البرنامج يعمل محلياً على المنفذ 3000.
-- يمكنك استخدام أداة Cloudflare Tunnel المجانية وتوجيه الترافيك إلى http://localhost:3000
-  وستحصل على شهادة SSL مجانية فورية ورابط رسمي مشفر مثل:
-  https://exchange.yourdomain.com
-- أو يمكنك تشغيل Nginx كـ Reverse Proxy مع شهادة Let's Encrypt مجانية.
+1. تأكد أن شاشة التلفزيون أو الهاتف متصل بنفس شبكة الواي فاي (Wi-Fi) أو الراوتر.
+2. افتح الرابط على الشاشة أو الهاتف:
+   http://<SERVER-IP>:8844/display
+3. لتشغيل HTTPS مباشرة على المنفذ 443 و 8844 من داخل Node.js بدون IIS:
+   - افتح لوحة التحكم -> الشبكة والدومين (Domain & Network)
+   - ارفع ملفات شهادة SSL (.crt + .ca-bundle + .key أو .pem أو .pfx / .p12)
+   - أدخل كلمة مرور PFX إن وجدت ثم فعّل HTTPS مباشرة.
 
 مع خالص التحية، نتمنى لكم التوفيق والرزق الواسع.
 ======================================================================

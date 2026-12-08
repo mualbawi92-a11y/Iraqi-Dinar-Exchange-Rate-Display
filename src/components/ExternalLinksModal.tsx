@@ -94,13 +94,18 @@ export const ExternalLinksModal: React.FC<ExternalLinksModalProps> = ({
   const [selectedApkBranchSlug, setSelectedApkBranchSlug] = useState<string>('main');
   const [selectedApkDisplayUrl, setSelectedApkDisplayUrl] = useState<string>('');
 
-  // Determine HTTP origins
+  // Determine protocol-aware production URLs (HTTP or Direct Node.js HTTPS)
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://ataarates.net';
   const customDomain = shopInfo?.customDomain || 'ataarates.net';
+  const isHttpsMode = Boolean(shopInfo?.enableHttps);
   const rawServerPort = shopInfo?.serverPort;
-  const effectivePort = rawServerPort && rawServerPort !== 443 ? rawServerPort : 80;
-  const portSuffix = effectivePort && effectivePort !== 80 ? `:${effectivePort}` : '';
-  const productionBaseUrl = `http://${customDomain}${portSuffix}`;
+  const effectivePort = rawServerPort || (isHttpsMode ? 443 : 80);
+  const proto = isHttpsMode ? 'https' : 'http';
+  const portSuffix =
+    (isHttpsMode && effectivePort === 443) || (!isHttpsMode && effectivePort === 80)
+      ? ''
+      : `:${effectivePort}`;
+  const productionBaseUrl = `${proto}://${customDomain}${portSuffix}`;
 
   const activeBaseUrl = useProductionDomain ? productionBaseUrl : origin;
 

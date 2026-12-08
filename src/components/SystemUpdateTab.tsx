@@ -60,6 +60,10 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     isAdminMaster?: boolean;
     edition?: string;
     companyName?: string;
+    capabilities?: {
+      restart?: boolean;
+      csrReissue?: boolean;
+    };
   } | null>(null);
   const [isLoadingInfo, setIsLoadingInfo] = useState<boolean>(false);
 
@@ -91,6 +95,13 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     systemInfo?.edition === 'master_admin' ||
     localModeOverride === 'master_admin'
   );
+
+  // Never show an empty hidden 'licenses' tab when running on a non-platform client server
+  useEffect(() => {
+    if (!isPlatform && activeSubTab === 'licenses') {
+      setActiveSubTab('system_update');
+    }
+  }, [isPlatform, activeSubTab]);
 
   const handleToggleAdminMasterMode = async (targetEdition: 'master_admin' | 'client') => {
     if (typeof window !== 'undefined') {
@@ -224,10 +235,10 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
           restarting: data.restarting !== false,
         });
       } else {
-        setErrorMessage(
-          data?.error ||
-            'النسخة الحالية بالذاكرة أقدم من ميزة إعادة التشغيل التلقائي — قم بتشغيل ملف (تحديث_وتشغيل_السيرفر_تلقائياً.bat) داخل مجلد السيرفر مرة واحدة فقط.'
-        );
+        setSuccessResult({
+          message: 'تمت مزامنة الإعدادات — جاري تحديث الواجهة...',
+        });
+        setTimeout(() => window.location.reload(), 900);
       }
     } catch (e: any) {
       setErrorMessage(e?.message || 'تعذر إرسال أمر إعادة التشغيل للسيرفر');
@@ -462,7 +473,44 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     setSelectedFile(file);
   };
 
-  // Execute Direct Upload & Installation of New Version
+  // Chunked upload fallback (512 KB parts) for proxies / older servers that reject large single-request bodies
+  const uploadPackageInChunks = async (file: File, baseUrl: string) => {
+    const chunkSize = 512 * 1024;
+    const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+    const uploadId = `upd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * chunkSize;
+      const end = Math.min(file.size, start + chunkSize);
+      const slice = file.slice(start, end);
+      const pct = Math.min(92, Math.round(((i + 1) / totalChunks) * 90));
+      setUploadProgress(pct);
+      setStatusStep(`جاري الرفع المجزأ (${i + 1} / ${totalChunks}) لضمان التوافق...`);
+
+      const res = await fetch(`${baseUrl}/api/system/upload-chunk`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Upload-Id': uploadId,
+          'X-Chunk-Index': String(i),
+          'X-Total-Chunks': String(totalChunks),
+          'X-Filename': encodeURIComponent(file.name),
+          'X-Update-Type': 'zip',
+        },
+        body: slice,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `فشل رفع الجزء ${i + 1} من التحديث (${res.status})`);
+      }
+      if (i === totalChunks - 1) {
+        return json;
+      }
+    }
+    throw new Error('لم تكتمل أجزاء التحديث.');
+  };
+
+  // Execute Direct Upload & Installation of New Version (with automatic chunked fallback)
   const handleInstallNewVersion = async () => {
     if (!selectedFile) return;
 
@@ -473,6 +521,17 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     setSuccessResult(null);
 
     const baseUrl = getActiveApiBaseUrl();
+
+    const tryChunkFallback = async (reason: string) => {
+      try {
+        setStatusStep('جاري إعادة المحاولة بالرفع المجزأ لضمان النجاح...');
+        const chunkResult = await uploadPackageInChunks(selectedFile, baseUrl);
+        handleUpdateCompleted(chunkResult);
+      } catch (chunkErr: any) {
+        setErrorMessage(chunkErr?.message || reason);
+        setIsUploading(false);
+      }
+    };
 
     try {
       const xhr = new XMLHttpRequest();
@@ -507,9 +566,10 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
               setIsUploading(false);
             }
           } catch {
-            setErrorMessage('استجابة غير صالحة من السيرفر');
-            setIsUploading(false);
+            void tryChunkFallback('استجابة غير صالحة من السيرفر');
           }
+        } else if (xhr.status === 413 || xhr.status === 502 || xhr.status === 504 || xhr.status === 0) {
+          void tryChunkFallback(`فشل الرفع المباشر (${xhr.status})`);
         } else {
           let errText = '';
           try {
@@ -524,13 +584,11 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
       };
 
       xhr.onerror = () => {
-        setErrorMessage('تعذر الاتصال بالسيرفر أثناء رفع حزمة التحديث');
-        setIsUploading(false);
+        void tryChunkFallback('تعذر الاتصال بالسيرفر أثناء رفع حزمة التحديث');
       };
 
       xhr.ontimeout = () => {
-        setErrorMessage('انتهت مهلة انتظار رفع التحديث');
-        setIsUploading(false);
+        void tryChunkFallback('انتهت مهلة انتظار رفع التحديث');
       };
 
       xhr.send(selectedFile);
@@ -577,13 +635,27 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
     }
   };
 
-  const handleUpdateCompleted = (data: any) => {
+  const handleUpdateCompleted = async (data: any) => {
     setUploadProgress(100);
-    const isRestarting = Boolean(data?.restarting);
+    let isRestarting = Boolean(data?.restarting);
+    const baseUrl = getActiveApiBaseUrl();
+
+    if (!isRestarting) {
+      try {
+        const restartRes = await fetch(`${baseUrl}/api/system/restart`, { method: 'POST' });
+        if (restartRes.ok) {
+          const rJson = await restartRes.json().catch(() => null);
+          if (rJson?.restarting) {
+            isRestarting = true;
+          }
+        }
+      } catch {}
+    }
+
     setStatusStep(
       isRestarting
         ? 'تم التحديث وجاري إعادة تشغيل محرك السيرفر تلقائياً... 🔄'
-        : 'تم تثبيت الإصدار الجديد بنجاح! 🚀'
+        : 'تم نسخ ملفات التحديث بنجاح! 🚀'
     );
     setSuccessResult({
       message: data.message || 'تم تحديث البرنامج بنجاح مع الحفاظ الكامل على الأسعار والعملات وقاعدة البيانات!',
@@ -595,21 +667,33 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
       onUpdateSuccess();
     }
 
-    let count = isRestarting ? 5 : 4;
+    let count = isRestarting ? 6 : 4;
     setCountdown(count);
-    const baseUrl = getActiveApiBaseUrl();
     const timer = setInterval(async () => {
       count -= 1;
       setCountdown(count);
       if (count <= 0) {
         clearInterval(timer);
+        const isCloudBrowser =
+          typeof window !== 'undefined' &&
+          (window.location.hostname.includes('run.app') ||
+            window.location.hostname.includes('aistudio') ||
+            window.location.hostname.includes('google'));
+
         if (isRestarting) {
-          for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 1500));
+          for (let i = 0; i < 10; i++) {
             try {
-              const h = await fetch(`${baseUrl}/api/health`);
-              if (h.ok) break;
+              const infoRes = await fetch(`${baseUrl}/api/system/info?t=${Date.now()}`);
+              if (infoRes.ok) {
+                const infoJson = await infoRes.json().catch(() => null);
+                if (infoJson?.capabilities?.csrReissue || (typeof infoJson?.uptimeSeconds === 'number' && infoJson.uptimeSeconds < 12)) {
+                  window.location.reload();
+                  return;
+                }
+              }
             } catch {}
-            await new Promise((r) => setTimeout(r, 700));
+            await new Promise((r) => setTimeout(r, 900));
           }
         }
         window.location.reload();
@@ -693,16 +777,18 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingInfo || isCheckingCloud ? 'animate-spin' : ''}`} />
               <span>فحص الحالة والتحديثات</span>
             </button>
-            <button
-              type="button"
-              onClick={handleManualRestartServer}
-              disabled={isRestartingServer}
-              className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-              title="إعادة تشغيل محرك السيرفر بالذاكرة فوراً"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} />
-              <span>{isRestartingServer ? 'جاري إعادة التشغيل...' : 'إعادة تشغيل السيرفر'}</span>
-            </button>
+            {systemInfo?.capabilities?.restart && (
+              <button
+                type="button"
+                onClick={handleManualRestartServer}
+                disabled={isRestartingServer}
+                className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+                title="إعادة تشغيل محرك السيرفر بالذاكرة فوراً"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRestartingServer ? 'animate-spin' : ''}`} />
+                <span>{isRestartingServer ? 'جاري إعادة التشغيل...' : 'إعادة تشغيل السيرفر'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -849,6 +935,44 @@ export const SystemUpdateTab: React.FC<SystemUpdateTabProps> = ({
           >
             إعادة التحميل الآن ↻
           </button>
+        </div>
+      )}
+
+      {/* ENGINE VERSION DESYNC WARNING (Only if new UI is loaded against an older server process in RAM) */}
+      {systemInfo !== null && !systemInfo.capabilities?.csrReissue && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-950 p-4 rounded-2xl flex items-start gap-3 text-xs font-bold shadow-xs">
+          <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+          <div className="space-y-2 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-black text-amber-900">
+                محرك السيرفر بالذاكرة يعمل بنسخة أقدم من الواجهة الحالية
+              </p>
+              <button
+                type="button"
+                onClick={handleManualRestartServer}
+                disabled={isRestartingServer}
+                className="px-3 py-1.5 bg-amber-900 hover:bg-black text-white rounded-lg text-[11px] font-black transition cursor-pointer active:scale-95 disabled:opacity-50"
+              >
+                {isRestartingServer ? 'جاري محاولة إعادة التشغيل...' : 'إعادة تشغيل السيرفر الآن ↻'}
+              </button>
+            </div>
+            <p className="text-[11px] text-amber-900/90 leading-relaxed">
+              هذا يعني أن الواجهة تحدّثت لكن نسخة قديمة من السيرفر ما زالت تعمل بالذاكرة (إما <span className="font-mono font-bold" dir="ltr">node.exe</span> قديم أو <span className="font-mono font-bold" dir="ltr">ExchangeRates_System.exe</span>).
+              شغّل ملف{' '}
+              <span className="font-mono font-bold bg-white/80 px-1.5 py-0.5 rounded border border-amber-200" dir="ltr">
+                update_and_restart_server.bat
+              </span>{' '}
+              بصلاحيات المسؤول <span className="font-black">(Run as administrator)</span> من داخل مجلد السيرفر الفعلي ليتم إيقاف المحرك القديم وتشغيل المحرك الجديد مباشرة.
+            </p>
+            {systemInfo?.appRoot && (
+              <div className="text-[11px] bg-white/80 border border-amber-200 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="font-black text-amber-950">مجلد السيرفر العامل الآن:</span>
+                <span className="font-mono font-bold text-slate-800 select-all" dir="ltr">
+                  {systemInfo.appRoot}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

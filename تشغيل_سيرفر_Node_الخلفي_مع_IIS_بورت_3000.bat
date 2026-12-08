@@ -4,18 +4,30 @@ title Ataa Rates Backend Engine for IIS - Port 3000
 set PORT=3000
 set NODE_ENV=production
 
-where node >nul 2>nul
-if %errorlevel% neq 0 (
-    if exist "%~dp0node_runtime\node.exe" (
-        set "PATH=%~dp0node_runtime;%PATH%"
-    ) else (
-        echo [ERROR] Node.js not found.
-        pause
-        exit /b 1
+set "NODE_EXE="
+if exist "%~dp0runtime\node.exe" (
+    set "NODE_EXE=%~dp0runtime\node.exe"
+    set "PATH=%~dp0runtime;%PATH%"
+) else if exist "%~dp0node_runtime\node.exe" (
+    set "NODE_EXE=%~dp0node_runtime\node.exe"
+    set "PATH=%~dp0node_runtime;%PATH%"
+) else (
+    for /f "delims=" %%I in ('where node 2^>nul') do (
+        if not defined NODE_EXE set "NODE_EXE=%%I"
     )
 )
 
-node scripts/start_server.js
+if not defined NODE_EXE (
+    echo [ERROR] Node.js not found.
+    pause
+    exit /b 1
+)
+
+if exist "%~dp0scripts\start_server.js" (
+    "%NODE_EXE%" "%~dp0scripts\start_server.js"
+) else (
+    "%NODE_EXE%" "%~dp0dist\server.cjs"
+)
 if %errorlevel% neq 0 (
     pause
 )

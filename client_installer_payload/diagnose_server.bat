@@ -14,19 +14,20 @@ if exist "%~dp0runtime\node.exe" (
     echo [ERROR] runtime\node.exe missing!
 )
 
-echo [2] Checking Server Bundle...
+echo [2] Checking Server Bundle and Certs Folder...
 if exist "%~dp0dist\server.cjs" (
     echo [OK] dist\server.cjs found.
 ) else (
     echo [ERROR] dist\server.cjs missing!
 )
+if not exist "%~dp0certs" mkdir "%~dp0certs" >nul 2>&1
 
-echo [3] Stopping old node processes...
-taskkill /F /IM node.exe >nul 2>&1
+echo [3] Stopping previous ATAA Node server instances only...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$dir = '%~dp0'.ToLower(); Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($dir)) -or ($_.CommandLine -and $_.CommandLine.ToLower().Contains('server.cjs')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 timeout /t 1 /nobreak >nul
 
-echo [4] Starting server in console mode...
-echo (If there are any errors they will be shown below)
+echo [4] Starting Direct Node.js HTTP / HTTPS server in console mode...
 echo ===================================================
 echo.
 

@@ -69,6 +69,49 @@ import { CommercialAdItem } from '../types';
 import { getEnglishName, getArabicName, getUnitSubtitle } from '../utils/currencyNames';
 import { SettingsHubView, SettingsHubDestination } from './SettingsHubView';
 
+class NetworkTabErrorBoundary extends React.Component<
+  { children: React.ReactNode; onBack: () => void },
+  { hasError: boolean; errorMsg: string }
+> {
+  declare props: { children: React.ReactNode; onBack: () => void };
+  declare state: { hasError: boolean; errorMsg: string };
+
+  constructor(props: { children: React.ReactNode; onBack: () => void }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(err: any) {
+    return { hasError: true, errorMsg: err?.message || String(err) };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-2xl mx-auto p-6 bg-white rounded-2xl border border-rose-200 shadow-sm space-y-3 text-right" dir="rtl">
+          <div className="text-sm font-black text-rose-800">تعذر عرض إعدادات الشبكة والدومين</div>
+          <p className="text-xs text-slate-600 font-mono" dir="ltr">{this.state.errorMsg}</p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 bg-[#004d2e] text-white rounded-xl text-xs font-bold cursor-pointer"
+            >
+              إعادة تحميل الصفحة
+            </button>
+            <button
+              type="button"
+              onClick={this.props.onBack}
+              className="px-4 py-2 bg-slate-100 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+            >
+              العودة إلى الإعدادات
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface ControlPanelProps {
   usdData: UsdRateData;
   setUsdData: React.Dispatch<React.SetStateAction<UsdRateData>>;
@@ -1171,7 +1214,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   {activeTab === 'users' && 'إدارة حسابات المستخدمين وتعيين صلاحيات الوصول للكاشير والمدير'}
                   {activeTab === 'logs' && 'متابعة سجل وتاريخ جميع التعديلات السعرية السابقة بالتوقيت والتفاصيل'}
                   {activeTab === 'system-update' && 'رفع حزمة التحديثات المحدثة (.zip / .json) وتطبيقها على السيرفر مباشرة دون استبدال يدوي للملفات'}
-                  {activeTab === 'network' && 'ربط السيرفر بالدومين والـ Public IP وتحديد المنفذ للعمل أونلاين مباشرة بدون وسيط IIS'}
+                  {activeTab === 'network' && 'ربط السيرفر بالدومين والـ Public IP وإدارة شهادات SSL وتشغيل HTTPS مباشرة عبر Node.js بدون IIS'}
                 </p>
               </div>
 
@@ -3855,22 +3898,25 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
         {/* TAB 8: NETWORK & ONLINE DOMAIN SETTINGS                                    */}
         {/* ========================================================================= */}
         {activeTab === 'network' && (
-          <NetworkSettingsTab
-            key={activeBranchSlug}
-            shopInfo={localShop}
-            savedCounter={networkSaveTick}
-            onDraftChange={(patch) => {
-              updateShopDraft(patch, true);
-            }}
-            onUpdateShopInfo={async (updated) => {
-              const nextShop: ShopInfo = { ...localShopRef.current, ...updated };
-              localShopRef.current = nextShop;
-              markLocalModified(true);
-              setLocalShop(nextShop);
-              setShopInfo(nextShop);
-              return await handleSaveAll('تم حفظ وتفعيل إعدادات الشبكة والدومين بنجاح', nextShop);
-            }}
-          />
+          <NetworkTabErrorBoundary onBack={() => handleSelectTab('settings')}>
+            <NetworkSettingsTab
+              key={activeBranchSlug}
+              shopInfo={localShop}
+              currentUser={currentUser}
+              savedCounter={networkSaveTick}
+              onDraftChange={(patch) => {
+                updateShopDraft(patch, true);
+              }}
+              onUpdateShopInfo={async (updated) => {
+                const nextShop: ShopInfo = { ...localShopRef.current, ...updated };
+                localShopRef.current = nextShop;
+                markLocalModified(true);
+                setLocalShop(nextShop);
+                setShopInfo(nextShop);
+                return await handleSaveAll('تم حفظ وتفعيل إعدادات الشبكة والدومين بنجاح', nextShop);
+              }}
+            />
+          </NetworkTabErrorBoundary>
         )}
 
         {/* ========================================================================= */}

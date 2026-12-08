@@ -7,10 +7,43 @@ import crypto from "crypto";
 import os from "os";
 import net from "net";
 import dgram from "dgram";
-import { spawn } from "child_process";
+import { execSync, spawn } from "child_process";
 import { fileURLToPath } from "url";
 import AdmZip from "adm-zip";
 import { generateProductKey, validateProductKey, calculateTrialStatus } from "./src/utils/licenseEngine";
+import {
+  ALLOWED_SSL_EXTENSIONS,
+  SslListenerState,
+  SslValidationReport,
+  archivePrivateKeyToVault,
+  backupSingleSslFileBeforeDelete,
+  chmodSecureFile,
+  clearSslStaging,
+  ensureSecureCertsDir,
+  formatPortBindErrorArabic,
+  generateCsrAndPrivateKey,
+  getCsrForDownload,
+  getGeneratedKeysDir,
+  getPrivateKeyForAdminDownload,
+  getSslStagingDir,
+  importOrRestoreCsrFile,
+  inspectAndValidateSsl,
+  isAllowedSslFileName,
+  listKeyVaultEntries,
+  listRecoverableSslFiles,
+  listSslStagingFiles,
+  listWindowsStoreCertificates,
+  pairCertificateWithWindowsStore,
+  performLiveHttpsCheck,
+  promoteStagedCertFiles,
+  readSslConfig,
+  restoreCertFilesFromBackup,
+  restoreDeletedSslFile,
+  sanitizeSslFileName,
+  syncMatchedGeneratedKeyIntoActiveDir,
+  verifyAdminAuthorization,
+  writeSslConfig,
+} from "./src/utils/sslManager";
 
 const getDirname = () => {
   if (typeof __dirname !== 'undefined') {
@@ -459,90 +492,185 @@ async function startServer() {
   // Dev server must run on port 3000 per AI Studio runtime environment requirements
   const PORT = isDev ? 3000 : parseInt(process.env.PORT || "3000", 10);
 
-  // Dynamic SSL loader & live HTTPS handler for dual-protocol port 8844
-  const loadSslServerOptions = (): https.ServerOptions | null => {
-    const searchDirs = [
-      path.join(APP_ROOT, 'certs'),
-      path.join(process.cwd(), 'certs'),
-      path.join(APP_ROOT, 'ssl'),
-      APP_ROOT,
-      process.cwd()
-    ];
-
-    const findFileInDirs = (names: string[]): string | null => {
-      for (const dir of searchDirs) {
-        for (const name of names) {
-          const p = path.join(dir, name);
-          if (fs.existsSync(p)) return p;
-        }
-      }
-      return null;
-    };
-
-    const findByExt = (exts: string[], excludeKeywords: string[] = []): string | null => {
-      for (const dir of searchDirs) {
-        if (fs.existsSync(dir)) {
-          try {
-            const files = fs.readdirSync(dir);
-            const match = files.find(f => {
-              const ext = path.extname(f).toLowerCase();
-              const lower = f.toLowerCase();
-              return exts.includes(ext) && !excludeKeywords.some(kw => lower.includes(kw));
-            });
-            if (match) return path.join(dir, match);
-          } catch (e) {}
-        }
-      }
-      return null;
-    };
-
-    const pfxPath = process.env.PFX_PATH || findFileInDirs(['ataarates_net.pfx', 'server.pfx', 'cert.pfx']) || findByExt(['.pfx', '.p12']);
-    const pfxPassword = process.env.PFX_PASSWORD || '';
-    const certPath = process.env.SSL_CERT_PATH || findFileInDirs(['ataarates_net.crt', 'server.crt', 'certificate.crt', 'cert.crt']) || findByExt(['.crt', '.pem', '.cer'], ['ca-bundle', 'chain', 'intermediate']);
-    const keyPath = process.env.SSL_KEY_PATH || findFileInDirs(['ataarates_net.key', 'server.key', 'private.key']) || findByExt(['.key']);
-    const caPath = process.env.SSL_CA_PATH || findFileInDirs(['ataarates_net.ca-bundle', 'ca-bundle.crt', 'ca.crt']) || findByExt(['.ca-bundle'], []);
-
-    if (pfxPath && fs.existsSync(pfxPath)) {
-      try {
-        const opts: https.ServerOptions = { pfx: fs.readFileSync(pfxPath), passphrase: pfxPassword };
-        console.log(`[SSL] Successfully loaded PFX certificate from: ${pfxPath}`);
-        return opts;
-      } catch (e: any) {
-        console.error(`[SSL Error] Failed to read PFX certificate:`, e?.message);
-      }
-    } else if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
-      try {
-        const cert = fs.readFileSync(certPath);
-        const key = fs.readFileSync(keyPath);
-        const ca = caPath && fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined;
-        const opts: https.ServerOptions = { cert, key, ca };
-        console.log(`[SSL] Successfully loaded CRT (${certPath}) and Private Key (${keyPath})`);
-        return opts;
-      } catch (e: any) {
-        console.error(`[SSL Error] Failed to read CRT/KEY pair:`, e?.message);
-      }
-    }
-    return null;
-  };
+  // Dynamic SSL loader & live HTTPS listener manager (Direct Node.js 443 + Dual-Protocol 8844)
+  const getCertsDir = (): string => ensureSecureCertsDir(path.join(APP_ROOT, 'certs'));
 
   let activeHttpsHandler: https.Server | null = null;
-  const refreshActiveHttpsHandler = (existingOpts?: https.ServerOptions | null): https.ServerOptions | null => {
-    const opts = existingOpts !== undefined ? existingOpts : loadSslServerOptions();
-    if (opts) {
+  let port443Server: https.Server | null = null;
+  const port443Sockets = new Set<net.Socket>();
+  const sslRuntime: SslListenerState = {
+    port443Active: false,
+    port443Error: null,
+    port8844Active: false,
+    port8844HttpsReady: false,
+    port8844Error: null,
+    isHttpsActive: false,
+    lastReloadAt: null,
+    activeFingerprint: null,
+  };
+
+  const syncRuntimeHttpsFlag = () => {
+    sslRuntime.port8844HttpsReady = sslRuntime.port8844Active && Boolean(activeHttpsHandler);
+    sslRuntime.isHttpsActive = sslRuntime.port443Active || sslRuntime.port8844HttpsReady;
+  };
+
+  const closePort443Server = async (): Promise<void> => {
+    const srv = port443Server;
+    port443Server = null;
+    sslRuntime.port443Active = false;
+    if (!srv) {
+      syncRuntimeHttpsFlag();
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        resolve();
+      };
+      const forceTimer = setTimeout(() => {
+        for (const sock of port443Sockets) {
+          try { sock.destroy(); } catch {}
+        }
+        port443Sockets.clear();
+        finish();
+      }, 450);
       try {
-        const newHttps = https.createServer(opts, app);
-        newHttps.on('clientError', (_err, sock) => {
+        if (typeof (srv as any).closeIdleConnections === 'function') {
+          (srv as any).closeIdleConnections();
+        }
+        srv.close(() => {
+          clearTimeout(forceTimer);
+          for (const sock of port443Sockets) {
+            try { sock.destroy(); } catch {}
+          }
+          port443Sockets.clear();
+          finish();
+        });
+      } catch {
+        clearTimeout(forceTimer);
+        finish();
+      }
+    });
+    syncRuntimeHttpsFlag();
+  };
+
+  const bindPort443Server = async (opts: https.ServerOptions): Promise<{ active: boolean; error: string | null }> => {
+    await closePort443Server();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (active: boolean, error: string | null) => {
+        if (settled) return;
+        settled = true;
+        sslRuntime.port443Active = active;
+        sslRuntime.port443Error = error;
+        syncRuntimeHttpsFlag();
+        resolve({ active, error });
+      };
+
+      try {
+        const new443 = https.createServer(opts, app);
+        new443.on('connection', (sock: net.Socket) => {
+          port443Sockets.add(sock);
+          sock.on('close', () => port443Sockets.delete(sock));
+        });
+        new443.on('clientError', (_err, sock) => {
           try { if (!sock.destroyed) sock.destroy(); } catch {}
         });
-        activeHttpsHandler = newHttps;
+        new443.on('error', (err: any) => {
+          const friendly = formatPortBindErrorArabic(err, 443);
+          if (!settled) {
+            try { new443.close(); } catch {}
+            port443Server = null;
+            finish(false, friendly);
+          } else {
+            console.error('[HTTPS 443 Runtime Error]:', friendly);
+            sslRuntime.port443Active = false;
+            sslRuntime.port443Error = friendly;
+            syncRuntimeHttpsFlag();
+          }
+        });
+        new443.listen(443, '0.0.0.0', () => {
+          port443Server = new443;
+          console.log(' [✓] Direct Node.js HTTPS active on port 443: https://0.0.0.0:443');
+          finish(true, null);
+        });
       } catch (e: any) {
-        console.error('[SSL] Could not create HTTPS handler:', e?.message);
-        activeHttpsHandler = null;
+        finish(false, formatPortBindErrorArabic(e, 443));
       }
-    } else {
-      activeHttpsHandler = null;
-    }
-    return opts;
+    });
+  };
+
+  let reloadMutex: Promise<any> = Promise.resolve();
+  const reloadHttpsListeners = async (options?: {
+    forceDisable?: boolean;
+    overridePfxPassword?: string;
+    targetDomain?: string;
+  }): Promise<{
+    validation: SslValidationReport;
+    runtime: SslListenerState;
+  }> => {
+    const task = reloadMutex.then(async () => {
+      const certsDir = getCertsDir();
+      const targetDomain =
+        options?.targetDomain || currentState.shopInfo?.customDomain || 'ataarates.net';
+      const validation = await inspectAndValidateSsl(
+        certsDir,
+        targetDomain,
+        options?.overridePfxPassword
+      );
+
+      const shouldEnable =
+        !options?.forceDisable &&
+        currentState.shopInfo?.enableHttps !== false &&
+        validation.canActivate &&
+        Boolean(validation.secureOptions);
+
+      // 1. Update dual-protocol 8844 HTTPS handler
+      const prevHandler = activeHttpsHandler;
+      if (shouldEnable && validation.secureOptions) {
+        try {
+          const nextHandler = https.createServer(validation.secureOptions, app);
+          nextHandler.on('clientError', (_err, sock) => {
+            try { if (!sock.destroyed) sock.destroy(); } catch {}
+          });
+          activeHttpsHandler = nextHandler;
+          sslRuntime.activeFingerprint = validation.certDetails?.fingerprint256 || null;
+        } catch (e: any) {
+          console.error('[SSL] Could not create HTTPS handler:', e?.message);
+          activeHttpsHandler = null;
+          sslRuntime.activeFingerprint = null;
+        }
+      } else {
+        activeHttpsHandler = null;
+        sslRuntime.activeFingerprint = null;
+      }
+
+      if (prevHandler && prevHandler !== activeHttpsHandler) {
+        try {
+          if (typeof (prevHandler as any).closeIdleConnections === 'function') {
+            (prevHandler as any).closeIdleConnections();
+          }
+          prevHandler.close();
+        } catch {}
+      }
+
+      // 2. Update direct port 443 listener
+      if (shouldEnable && validation.secureOptions) {
+        await bindPort443Server(validation.secureOptions);
+      } else {
+        await closePort443Server();
+        sslRuntime.port443Error = null;
+      }
+
+      sslRuntime.lastReloadAt = new Date().toISOString();
+      syncRuntimeHttpsFlag();
+      return { validation, runtime: { ...sslRuntime } };
+    });
+
+    reloadMutex = task.catch(() => {});
+    return task;
   };
 
   // Normalize repeated/multiple slashes in incoming request URL (e.g. //api/state -> /api/state)
@@ -1334,10 +1462,10 @@ async function startServer() {
       path.join(APP_ROOT, "dist/downloads/ExchangeRates_System.exe")
     ];
     const exePath = possiblePaths.find(p => fs.existsSync(p));
-    if (!exePath) {
-      return res.status(404).json({ error: "ملف EXE غير متوفر حالياً" });
+    if (exePath) {
+      return res.download(exePath, "ExchangeRates_System.exe");
     }
-    res.download(exePath, "ExchangeRates_System.exe");
+    return res.redirect(302, "https://ataarates.net/downloads/ATAA-Rates-Setup.exe");
   });
 
   // Download Windows Full Package ZIP endpoint
@@ -1347,10 +1475,14 @@ async function startServer() {
       path.join(APP_ROOT, "dist/downloads/ExchangeRates_Package.zip")
     ];
     const zipPath = possiblePaths.find(p => fs.existsSync(p));
-    if (!zipPath) {
-      return res.status(404).json({ error: "حزمة البرنامج غير متوفرة حالياً" });
+    if (zipPath) {
+      return res.download(zipPath, "ExchangeRates_Package.zip");
     }
-    res.download(zipPath, "ExchangeRates_Package.zip");
+    const buffer = generateProjectUpdateBundle();
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", 'attachment; filename="ExchangeRates_Package.zip"');
+    res.setHeader("Content-Length", buffer.length.toString());
+    return res.send(buffer);
   });
 
   // =========================================================================
@@ -1494,13 +1626,140 @@ async function startServer() {
       nodeVersion: process.version,
       platform: process.platform,
       uptimeSeconds: Math.floor(process.uptime()),
+      capabilities: {
+        csrReissue: true,
+        stagingSsl: true,
+        windowsStorePair: true,
+        restart: true,
+      },
       lastUpdated: currentState.lastUpdated,
       timestamp: new Date().toISOString()
     });
   });
 
+  const getLatestMtimeInPath = (targetPath: string): number => {
+    if (!fs.existsSync(targetPath)) return 0;
+    try {
+      const stat = fs.statSync(targetPath);
+      if (!stat.isDirectory()) return stat.mtimeMs;
+      let latest = stat.mtimeMs;
+      const entries = fs.readdirSync(targetPath, { withFileTypes: true });
+      for (const entry of entries) {
+        const lower = entry.name.toLowerCase();
+        if (
+          lower === "node_modules" ||
+          lower === ".git" ||
+          lower === "dist" ||
+          lower === "downloads" ||
+          lower === "uploads" ||
+          lower === "data" ||
+          lower === "certs" ||
+          lower === ".vite" ||
+          lower === "aistudio" ||
+          lower.endsWith(".apk")
+        ) {
+          continue;
+        }
+        const m = getLatestMtimeInPath(path.join(targetPath, entry.name));
+        if (m > latest) latest = m;
+      }
+      return latest;
+    } catch {
+      return 0;
+    }
+  };
+
+  const ensureFreshDistForBundle = () => {
+    const distDir = path.join(APP_ROOT, "dist");
+    const distIndex = path.join(distDir, "index.html");
+    const distServer = path.join(distDir, "server.cjs");
+    const distAssets = path.join(distDir, "assets");
+
+    let needsBuild =
+      !fs.existsSync(distIndex) ||
+      !fs.existsSync(distServer) ||
+      !fs.existsSync(distAssets);
+
+    if (!needsBuild) {
+      try {
+        const oldestDistTime = Math.min(
+          fs.statSync(distIndex).mtimeMs,
+          fs.statSync(distServer).mtimeMs
+        );
+        const latestSrcTime = Math.max(
+          getLatestMtimeInPath(path.join(APP_ROOT, "src")),
+          getLatestMtimeInPath(path.join(APP_ROOT, "public")),
+          getLatestMtimeInPath(path.join(APP_ROOT, "index.html")),
+          getLatestMtimeInPath(path.join(APP_ROOT, "server.ts")),
+          getLatestMtimeInPath(path.join(APP_ROOT, "desktop_server.ts"))
+        );
+        if (latestSrcTime > oldestDistTime + 500) {
+          needsBuild = true;
+        }
+      } catch {
+        needsBuild = true;
+      }
+    }
+
+    if (needsBuild) {
+      console.log("[Bundle] Building fresh dist/ frontend + server.cjs for update package...");
+      try {
+        execSync("npm run build", {
+          cwd: APP_ROOT,
+          stdio: "pipe",
+          timeout: 180000,
+        });
+        console.log("[Bundle] Fresh dist/ build completed successfully.");
+      } catch (buildErr: any) {
+        console.warn("[Bundle] Auto-build failed:", buildErr?.stderr?.toString() || buildErr?.message || buildErr);
+      }
+    }
+  };
+
+  const rebuildDistIfSourceOnlyUpdate = (extractedFiles: string[]): boolean => {
+    if (isDev || process.env.K_SERVICE) return false;
+    const hasDistIndex = extractedFiles.some((f) => f.replace(/\\/g, "/").toLowerCase() === "dist/index.html");
+    const hasDistServer = extractedFiles.some((f) => f.replace(/\\/g, "/").toLowerCase() === "dist/server.cjs");
+    const hasSourceChanges = extractedFiles.some((f) => {
+      const lower = f.replace(/\\/g, "/").toLowerCase();
+      return (
+        lower.startsWith("src/") ||
+        lower === "index.html" ||
+        lower === "server.ts" ||
+        lower === "desktop_server.ts" ||
+        lower.startsWith("public/")
+      );
+    });
+
+    if (!hasSourceChanges || (hasDistIndex && hasDistServer)) {
+      return false;
+    }
+
+    const pkgPath = path.join(APP_ROOT, "package.json");
+    const viteBin = path.join(APP_ROOT, "node_modules", ".bin", process.platform === "win32" ? "vite.cmd" : "vite");
+    if (!fs.existsSync(pkgPath) || !fs.existsSync(viteBin)) {
+      return false;
+    }
+
+    try {
+      console.log("[Update] Source files updated without dist/. Rebuilding dist/ locally...");
+      execSync("npm run build", { cwd: APP_ROOT, stdio: "pipe", timeout: 180000 });
+      if (!extractedFiles.includes("dist/server.cjs")) {
+        extractedFiles.push("dist/server.cjs");
+      }
+      if (!extractedFiles.includes("dist/index.html")) {
+        extractedFiles.push("dist/index.html");
+      }
+      return true;
+    } catch (e: any) {
+      console.warn("[Update] Local dist rebuild failed:", e?.message || e);
+      return false;
+    }
+  };
+
   // Helper to generate a live project update ZIP bundle for OTA Cloud sync
   const generateProjectUpdateBundle = (): Buffer => {
+    ensureFreshDistForBundle();
     const zip = new AdmZip();
 
     // Helper to recursively add files excluding heavy directories (downloads, node_modules, etc.)
@@ -1526,7 +1785,6 @@ async function startServer() {
             lower.endsWith(".idsig") ||
             lower.endsWith(".map") ||
             lower.endsWith(".tsbuildinfo") ||
-            lower.endsWith(".wav") ||
             lower.endsWith(".zip") ||
             lower.endsWith(".exe") ||
             lower.endsWith(".tar") ||
@@ -2381,14 +2639,24 @@ ${lic.licenseKey}
           "User-Agent": "ExchangeRates-OTA-Client/1.0",
           "Cookie": req.headers.cookie || ""
         },
+        redirect: "manual",
         signal: AbortSignal.timeout(8000),
       });
+
+      const contentType = response.headers.get("content-type") || "";
+      if (response.status === 301 || response.status === 302 || contentType.includes("text/html")) {
+        return res.status(200).json({
+          success: false,
+          cloudConnected: false,
+          error: "رابط السحابة محمي بتسجيل الدخول. لتحديث السيرفر فوراً: افتح لوحة التحكم داخل المتصفح في المنصة واضغط «تصدير حزمة التحديث (.zip)» ثم ارفعها يدوياً هنا.",
+        });
+      }
 
       if (!response.ok) {
         return res.status(200).json({ 
           success: false, 
           cloudConnected: false,
-          error: "تعذر الوصول إلى سيرفر السحابة حالياً (استجابة غير متوقعة). يرجى تنزيل حزمة التحديث الجاهزة (2.1 MB) وتثبيتها بنقرة واحدة." 
+          error: "تعذر الوصول إلى سيرفر السحابة حالياً. يرجى تصدير حزمة التحديث (.zip) من المنصة ورفعها يدوياً." 
         });
       }
 
@@ -2424,7 +2692,8 @@ ${lic.licenseKey}
         lower.includes('server.cjs') ||
         lower.endsWith('server.ts') ||
         lower.endsWith('desktop_server.ts') ||
-        lower.includes('start_server.js')
+        lower.includes('start_server.js') ||
+        lower.includes('sslmanager')
       );
     });
     if (!backendUpdated) return false;
@@ -2432,23 +2701,27 @@ ${lic.licenseKey}
     if (process.env.ATAA_SUPERVISED === '1') {
       console.log('[Auto Restart] Backend updated under supervisor. Restarting process in 1000ms...');
       setTimeout(() => {
-        process.exit(75);
-      }, 1000);
+        closePort443Server().catch(() => {}).finally(() => process.exit(75));
+      }, 900);
       return true;
     }
 
-    // Unsupervised standalone restart: spawn detached delayed launcher, then exit cleanly so ports 3000/8844 are freed
-    const startServerScript = path.join(APP_ROOT, 'scripts', 'start_server.js');
+    // Unsupervised standalone restart: upgrade into start_server.js supervisor when present (or dist/server.cjs directly)
     const distBundle = path.join(APP_ROOT, 'dist', 'server.cjs');
-    const nextEntry = fs.existsSync(startServerScript) ? startServerScript : distBundle;
-    if (!fs.existsSync(nextEntry)) return false;
+    const startServerScript = path.join(APP_ROOT, 'scripts', 'start_server.js');
+    const nextEntry = fs.existsSync(startServerScript)
+      ? startServerScript
+      : (fs.existsSync(distBundle) ? distBundle : '');
+    if (!nextEntry || !fs.existsSync(nextEntry)) return false;
 
     console.log(`[Auto Restart] Spawning detached self-restart launcher for ${nextEntry}...`);
     setTimeout(() => {
       try {
-        const launcherJs = `setTimeout(function(){try{require('child_process').spawn(process.execPath,[${JSON.stringify(nextEntry)}],{cwd:${JSON.stringify(APP_ROOT)},detached:true,stdio:'ignore',windowsHide:true}).unref();}catch(e){}},1400);`;
+        const spawnEnv = { ...process.env, NODE_ENV: 'production', PORT: String(PORT || 3000) };
+        const launcherJs = `setTimeout(function(){try{require('child_process').spawn(process.execPath,[${JSON.stringify(nextEntry)}],{cwd:${JSON.stringify(APP_ROOT)},env:process.env,detached:true,stdio:'ignore',windowsHide:true}).unref();}catch(e){}},2600);`;
         const helper = spawn(process.execPath, ['-e', launcherJs], {
           cwd: APP_ROOT,
+          env: spawnEnv,
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
@@ -2457,7 +2730,9 @@ ${lic.licenseKey}
       } catch (e) {
         console.error('[Auto Restart] Failed spawning detached launcher:', e);
       }
-      setTimeout(() => process.exit(0), 250);
+      setTimeout(() => {
+        closePort443Server().catch(() => {}).finally(() => process.exit(0));
+      }, 300);
     }, 800);
     return true;
   };
@@ -2514,8 +2789,15 @@ ${lic.licenseKey}
             "Accept": "application/zip, application/octet-stream",
             "Cookie": req.headers.cookie || ""
           },
+          redirect: "manual",
           signal: AbortSignal.timeout(60000),
         });
+
+        const respContentType = response.headers.get("content-type") || "";
+        const redirectLoc = response.headers.get("location") || "";
+        if (response.status === 301 || response.status === 302 || respContentType.includes("text/html") || redirectLoc.includes("__cookie_check")) {
+          throw new Error("رابط السحابة يطلب تسجيل دخول Google/AI Studio ولا يسمح بالسحب التلقائي من السيرفر. الحل: افتح المنصة من متصفحك -> تبويب تحديث البرنامج -> حزم ومثبتات -> «تصدير حزمة التحديث» ثم ارفع ملف الـ ZIP هنا.");
+        }
 
         if (!response.ok) {
           const errText = await response.text().catch(() => "");
@@ -2533,8 +2815,7 @@ ${lic.licenseKey}
       // Security & Format Verification: Check Magic Bytes (PK\x03\x04 or PK\x05\x06)
       const isPkZip = buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4B;
       if (!isPkZip) {
-        const textSample = buffer.toString("utf-8", 0, 120).replace(/<[^>]*>?/gm, "").trim();
-        throw new Error(`البيانات المستلمة ليست حزمة ZIP صالحة (${textSample.slice(0, 50)}...).`);
+        throw new Error("الرابط أعاد صفحة ويب وليس ملف تحديث ZIP (غالباً بسبب حماية تسجيل الدخول). يرجى استخدام «تصدير حزمة التحديث (.zip)» من المتصفح ثم رفعها يدوياً.");
       }
 
       // 1. Backup existing database in memory before extracting
@@ -2581,7 +2862,9 @@ ${lic.licenseKey}
           continue;
         }
 
-        const fullDestPath = path.join(APP_ROOT, entryName);
+        const appRootResolved = path.resolve(APP_ROOT);
+        const fullDestPath = path.resolve(appRootResolved, entryName);
+        if (!fullDestPath.startsWith(appRootResolved + path.sep)) continue;
         if (entry.isDirectory) {
           fs.mkdirSync(fullDestPath, { recursive: true });
         } else {
@@ -2616,6 +2899,7 @@ ${lic.licenseKey}
       saveStateToDisk();
       broadcastSseUpdate();
 
+      rebuildDistIfSourceOnlyUpdate(extractedFiles);
       console.log(`[Cloud OTA] Successfully updated from cloud: ${extractedFiles.length} files updated`);
       const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
@@ -2857,6 +3141,7 @@ ${lic.licenseKey}
       saveStateToDisk();
       broadcastSseUpdate();
 
+      rebuildDistIfSourceOnlyUpdate(extractedFiles);
       console.log(`[GitHub OTA] Successfully updated from GitHub: ${extractedFiles.length} files updated`);
       const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
@@ -2900,7 +3185,7 @@ ${lic.licenseKey}
         return res.sendFile(p);
       }
     }
-    return res.status(404).json({ success: false, error: 'Installer file not found' });
+    return res.redirect(302, 'https://ataarates.net/downloads/ATAA-Rates-Setup.exe');
   });
 
   app.get("/downloads/ATAA-Rates-Setup.exe", (_req, res) => {
@@ -2918,7 +3203,46 @@ ${lic.licenseKey}
         return res.sendFile(p);
       }
     }
-    return res.status(404).send('Installer not found');
+    return res.redirect(302, 'https://ataarates.net/downloads/ATAA-Rates-Setup.exe');
+  });
+
+  app.get("/downloads/ATAA-Rates-Client-Setup.exe", (_req, res) => {
+    const candidatePaths = [
+      path.join(APP_ROOT, 'packages', 'ATAA-Rates-Client-Setup.exe'),
+      path.join(APP_ROOT, 'public', 'downloads', 'ATAA-Rates-Client-Setup.exe'),
+      path.join(APP_ROOT, 'dist', 'downloads', 'ATAA-Rates-Client-Setup.exe'),
+      path.join(process.cwd(), 'packages', 'ATAA-Rates-Client-Setup.exe'),
+      path.join(process.cwd(), 'public', 'downloads', 'ATAA-Rates-Client-Setup.exe'),
+      path.join(APP_ROOT, 'ATAA-Rates-Client-Setup.exe')
+    ];
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+        res.setHeader('Content-Disposition', 'attachment; filename="ATAA-Rates-Client-Setup.exe"');
+        return res.sendFile(p);
+      }
+    }
+    return res.redirect(302, 'https://ataarates.net/downloads/ATAA-Rates-Client-Setup.exe');
+  });
+
+  app.get(["/downloads/exchange_rates_update.zip", "/downloads/ExchangeRates_Package.zip", "/downloads/ATAA-Rates-Admin-Master-Setup.zip"], (req, res) => {
+    const baseName = path.basename(req.path);
+    const candidatePaths = [
+      path.join(APP_ROOT, 'public', 'downloads', baseName),
+      path.join(APP_ROOT, 'dist', 'downloads', baseName),
+      path.join(process.cwd(), 'public', 'downloads', baseName)
+    ];
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        return res.download(p, baseName);
+      }
+    }
+    const buffer = generateProjectUpdateBundle();
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${baseName}"`);
+    res.setHeader("Content-Length", buffer.length.toString());
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    return res.send(buffer);
   });
 
   // Network & Online Domain Configuration Endpoint
@@ -2934,20 +3258,24 @@ ${lic.licenseKey}
     }
 
       const configuredPort = currentState.shopInfo?.serverPort;
+      syncRuntimeHttpsFlag();
       res.json({
         success: true,
         currentPort: PORT,
         customDomain: currentState.shopInfo?.customDomain || "ataarates.net",
-        serverPort: (configuredPort && configuredPort !== 443) ? configuredPort : (PORT === 3000 ? 80 : PORT),
-        enableHttps: false,
+        serverPort: configuredPort || (sslRuntime.isHttpsActive ? 443 : (PORT === 3000 ? 80 : PORT)),
+        enableHttps: Boolean(currentState.shopInfo?.enableHttps),
+        isHttpsActive: sslRuntime.isHttpsActive,
+        port443Active: sslRuntime.port443Active,
+        port8844Active: sslRuntime.port8844Active,
         localIps: localIps,
         activeConnections: sseClients.size
       });
     });
 
-    app.post("/api/system/network-config", (req, res) => {
+    app.post("/api/system/network-config", async (req, res) => {
       try {
-        const { customDomain, serverPort, customPort } = req.body || {};
+        const { customDomain, serverPort, customPort, enableHttps } = req.body || {};
         if (!currentState.shopInfo) {
           currentState.shopInfo = { ...defaultShopInfo };
         }
@@ -2959,138 +3287,393 @@ ${lic.licenseKey}
         if (rawPortInput !== undefined) {
           const p = parseInt(String(rawPortInput), 10);
           if (!isNaN(p) && p > 0 && p <= 65535) {
-            currentState.shopInfo.serverPort = p === 443 ? 80 : p;
+            currentState.shopInfo.serverPort = p;
           }
-        } else if (currentState.shopInfo.serverPort === 443) {
-          currentState.shopInfo.serverPort = 80;
         }
-        if (!currentState.shopInfo.serverPort || currentState.shopInfo.serverPort === 443) {
-          currentState.shopInfo.serverPort = 80;
+        if (!currentState.shopInfo.serverPort) {
+          currentState.shopInfo.serverPort = currentState.shopInfo.enableHttps ? 443 : 80;
         }
-        currentState.shopInfo.enableHttps = false;
+
+        if (enableHttps !== undefined) {
+          const wantsHttps = Boolean(enableHttps);
+          if (wantsHttps) {
+            currentState.shopInfo.enableHttps = true;
+            const { validation, runtime } = await reloadHttpsListeners({
+              targetDomain: currentState.shopInfo.customDomain,
+            });
+            if (!validation.canActivate || !runtime.isHttpsActive) {
+              currentState.shopInfo.enableHttps = false;
+              await reloadHttpsListeners({ forceDisable: true });
+              const reason =
+                validation.missingFiles[0] ||
+                validation.validationErrors[0] ||
+                runtime.port443Error ||
+                'تعذر تفعيل HTTPS لأن الشهادة غير مكتملة أو غير مفعلة على السيرفر.';
+              return res.status(400).json({
+                success: false,
+                error: reason,
+                validation,
+                runtime,
+              });
+            }
+          } else {
+            currentState.shopInfo.enableHttps = false;
+            await reloadHttpsListeners({ forceDisable: true });
+          }
+        }
 
         currentState.version = (currentState.version || 100) + 1;
         currentState.lastUpdated = new Date().toISOString();
         currentState.lastUpdatedTimestamp = Date.now();
 
+        const protoLabel = currentState.shopInfo.enableHttps ? 'HTTPS (Node.js مباشر)' : 'HTTP';
         const updateLog = {
           id: Date.now().toString(),
           timestamp: new Date().toLocaleTimeString('ar-IQ', { hour: '2-digit', minute: '2-digit' }),
           title: 'تحديث إعدادات الشبكة والدومين 🌐',
-          detail: `تم تحديث عنوان الدومين إلى (${currentState.shopInfo.customDomain}) والمنفذ (${currentState.shopInfo.serverPort || 80}) عبر بروتوكول HTTP.`
+          detail: `تم تحديث عنوان الدومين إلى (${currentState.shopInfo.customDomain}) والمنفذ (${currentState.shopInfo.serverPort}) عبر بروتوكول ${protoLabel}.`
         };
         currentState.historyLogs = [updateLog, ...(currentState.historyLogs || [])].slice(0, 50);
 
         saveStateToDisk();
         broadcastSseUpdate();
 
+        syncRuntimeHttpsFlag();
         return res.json({
           success: true,
-          message: 'تم حفظ إعدادات الشبكة والدومين (HTTP) بنجاح!',
+          message: `تم حفظ إعدادات الشبكة والدومين (${protoLabel}) بنجاح!`,
           customDomain: currentState.shopInfo.customDomain,
           serverPort: currentState.shopInfo.serverPort,
-          enableHttps: false
+          enableHttps: Boolean(currentState.shopInfo.enableHttps),
+          isHttpsActive: sslRuntime.isHttpsActive,
+          port443Active: sslRuntime.port443Active,
+          port8844Active: sslRuntime.port8844Active,
         });
       } catch (err: any) {
         return res.status(500).json({ success: false, error: err?.message || 'فشل حفظ إعدادات الشبكة' });
       }
     });
 
-  // Upload SSL Certificate, CA Chain, P7B, or Key dynamically for ANY domain
-  app.post("/api/system/upload-ssl", (req, res) => {
+  // Upload SSL Certificate (.crt, .ca-bundle, .key, .pem, .pfx, .p12) securely into certs/
+  // Preserves active working certificate untouched inside .staging/ until the new cert + matching key pass full validation!
+  app.post("/api/system/upload-ssl", async (req, res) => {
     try {
-      const { fileName, fileContent, fileType, autoSetDomain } = req.body || {};
+      const { fileName, fileContent, autoSetDomain, pfxPassword, autoActivate } = req.body || {};
       if (!fileName || !fileContent) {
         return res.status(400).json({ success: false, error: 'الملف أو محتواه غير موجود.' });
       }
 
-      // Ensure certs directory exists
-      const certsDir = path.join(APP_ROOT, 'certs');
-      if (!fs.existsSync(certsDir)) {
-        fs.mkdirSync(certsDir, { recursive: true });
+      const safeName = sanitizeSslFileName(fileName);
+      if (!isAllowedSslFileName(safeName)) {
+        return res.status(400).json({
+          success: false,
+          error: `صيغة الملف غير مدعومة. الصيغ المدعومة فقط: ${ALLOWED_SSL_EXTENSIONS.join(' , ')}`
+        });
       }
 
-      // Sanitize filename to prevent directory traversal
-      const safeName = path.basename(String(fileName)).replace(/[^a-zA-Z0-9._-]/g, '_');
-      const targetFilePath = path.join(certsDir, safeName);
+      const certsDir = getCertsDir();
 
-      // Handle binary (base64) vs text
+      // Handle binary (data URL / base64) vs PEM UTF-8 text
       let buffer: Buffer;
+      const lowerName = safeName.toLowerCase();
       if (typeof fileContent === 'string' && fileContent.startsWith('data:')) {
         const base64Data = fileContent.split(',')[1] || '';
         buffer = Buffer.from(base64Data, 'base64');
-      } else if (typeof fileContent === 'string' && safeName.endsWith('.pfx')) {
-        buffer = Buffer.from(fileContent, 'base64');
+      } else if (
+        typeof fileContent === 'string' &&
+        (lowerName.endsWith('.pfx') || lowerName.endsWith('.p12') || lowerName.endsWith('.p7b') || lowerName.endsWith('.cer'))
+      ) {
+        const maybeText = fileContent.trim();
+        buffer = maybeText.startsWith('-----BEGIN ')
+          ? Buffer.from(fileContent, 'utf-8')
+          : Buffer.from(fileContent, 'base64');
       } else {
         buffer = Buffer.from(String(fileContent), 'utf-8');
       }
 
-      fs.writeFileSync(targetFilePath, buffer);
-      console.log(`[SSL Manager] Successfully saved SSL file: ${targetFilePath} (${buffer.length} bytes)`);
-      refreshActiveHttpsHandler();
+      if (!buffer || buffer.length === 0) {
+        return res.status(400).json({ success: false, error: 'الملف المرفوع فارغ.' });
+      }
 
-      // If it's a certificate file (.crt, .pem, .cer), inspect it and extract domains
-      let extractedDomains: string[] = [];
-      let certDetails: any = null;
+      if (pfxPassword !== undefined) {
+        writeSslConfig(certsDir, { pfxPassword: String(pfxPassword) });
+      }
 
-      if (safeName.endsWith('.crt') || safeName.endsWith('.pem') || safeName.endsWith('.cer')) {
-        try {
-          const x509 = new crypto.X509Certificate(buffer);
-          const san = x509.subjectAltName || '';
-          
-          // Parse all DNS: entries
-          const matches = san.matchAll(/DNS:([a-zA-Z0-9.-]+)/g);
-          for (const m of matches) {
-            if (m[1] && !extractedDomains.includes(m[1].toLowerCase())) {
-              extractedDomains.push(m[1].toLowerCase());
-            }
-          }
+      const targetDomain = currentState.shopInfo?.customDomain || 'ataarates.net';
 
-          // Also check CN in Subject
-          const cnMatch = x509.subject.match(/CN=([a-zA-Z0-9.-]+)/i);
-          if (cnMatch && cnMatch[1] && !extractedDomains.includes(cnMatch[1].toLowerCase())) {
-            extractedDomains.unshift(cnMatch[1].toLowerCase());
-          }
+      // =========================================================================
+      // CSR IMPORT / RESTORE (.csr): Parse CSR, restore matching key if found on server, and activate if cert ready
+      // =========================================================================
+      if (lowerName.endsWith('.csr')) {
+        const csrImported = importOrRestoreCsrFile(certsDir, safeName, buffer);
+        const domainToCheck = autoSetDomain && csrImported.domain ? csrImported.domain : targetDomain;
+        let validation = await inspectAndValidateSsl(certsDir, domainToCheck);
+        let runtimeSnapshot: SslListenerState = { ...sslRuntime };
 
-          const now = Date.now();
-          const validToDate = new Date(x509.validTo);
-          const daysRemaining = Math.max(0, Math.round((validToDate.getTime() - now) / (1000 * 60 * 60 * 24)));
-
-          certDetails = {
-            subject: x509.subject,
-            issuer: x509.issuer,
-            validFrom: x509.validFrom,
-            validTo: x509.validTo,
-            subjectAltName: x509.subjectAltName,
-            fingerprint256: x509.fingerprint256,
-            daysRemaining,
-            isExpired: validToDate.getTime() < now,
-            extractedDomains
-          };
-
-          // Optionally auto-set primary domain if requested or if no customDomain set
-          if (autoSetDomain && extractedDomains.length > 0) {
-            if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
-            const primary = extractedDomains[0].replace(/^\*\./, '');
-            currentState.shopInfo.customDomain = primary;
-            currentState.shopInfo.enableHttps = true;
+        if (csrImported.matchedKeyFileName && validation.canActivate && (autoActivate || currentState.shopInfo?.enableHttps)) {
+          if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+          currentState.shopInfo.enableHttps = true;
+          const reloaded = await reloadHttpsListeners({ targetDomain: domainToCheck });
+          runtimeSnapshot = reloaded.runtime;
+          validation = reloaded.validation;
+          if (runtimeSnapshot.isHttpsActive) {
             currentState.version = (currentState.version || 100) + 1;
             saveStateToDisk();
             broadcastSseUpdate();
           }
-        } catch (e: any) {
-          console.warn('[SSL Manager] Could not parse uploaded certificate as X509:', e?.message);
         }
+
+        const msg = csrImported.matchedKeyFileName
+          ? (runtimeSnapshot.isHttpsActive
+              ? `تم استقبال ملف CSR (${csrImported.fileName}) ومطابقته واسترجاع المفتاح الخاص (${csrImported.matchedKeyFileName}) وتفعيل HTTPS بنجاح!`
+              : `تم استقبال ملف CSR (${csrImported.fileName}) ومطابقته واسترجاع المفتاح الخاص (${csrImported.matchedKeyFileName}) بنجاح!`)
+          : `تم استقبال وحفظ ملف CSR (${csrImported.fileName}) للدومين (${csrImported.domain}) بنجاح! إذا كان لديك ملف المفتاح الخاص (.key) ارفعه أيضاً لتشغيل الشهادة.`;
+
+        return res.json({
+          success: true,
+          staged: false,
+          csrRestored: true,
+          fileName: csrImported.fileName,
+          csrData: {
+            csrPem: csrImported.csrPem,
+            csrFileName: csrImported.fileName,
+            keyFileName: csrImported.matchedKeyFileName || `${csrImported.domain}.key`,
+            domain: csrImported.domain,
+            domains: csrImported.domains,
+          },
+          keyMatched: Boolean(csrImported.matchedKeyFileName),
+          matchedKeyFileName: csrImported.matchedKeyFileName,
+          message: msg,
+          validation,
+          isHttpsActive: runtimeSnapshot.isHttpsActive,
+          listeners: runtimeSnapshot,
+        });
+      }
+
+      // Always preserve an immutable fingerprint-indexed backup of any uploaded private key inside certs/vault/
+      if (
+        lowerName.endsWith('.key') ||
+        (lowerName.endsWith('.pem') && buffer.toString('utf-8').includes('PRIVATE KEY'))
+      ) {
+        archivePrivateKeyToVault(certsDir, safeName, buffer, {
+          source: 'uploaded',
+          domain: targetDomain,
+          passphrase: typeof pfxPassword === 'string' && pfxPassword ? pfxPassword : undefined,
+        });
+      }
+
+      const currentActiveValidation = await inspectAndValidateSsl(certsDir, targetDomain);
+      const existingStaged = listSslStagingFiles(certsDir);
+      const useStaging = Boolean(
+        currentActiveValidation.canActivate ||
+          sslRuntime.isHttpsActive ||
+          existingStaged.length > 0
+      );
+
+      // =========================================================================
+      // SAFE STAGED REPLACEMENT: Never delete/overwrite active certificate until new cert passes all checks!
+      // =========================================================================
+      if (useStaging) {
+        const stagingDir = ensureSecureCertsDir(getSslStagingDir(certsDir));
+        const stagedFilePath = path.join(stagingDir, safeName);
+        fs.writeFileSync(stagedFilePath, buffer, { mode: 0o600 });
+        chmodSecureFile(stagedFilePath);
+        console.log(`[SSL Staging] Saved candidate file safely: ${stagedFilePath} (${buffer.length} bytes)`);
+
+        const effectivePfxPwd =
+          typeof pfxPassword === 'string'
+            ? pfxPassword
+            : readSslConfig(certsDir).pfxPassword || '';
+
+        let stagedValidation = await inspectAndValidateSsl(
+          stagingDir,
+          targetDomain,
+          effectivePfxPwd,
+          [certsDir, getGeneratedKeysDir(certsDir)]
+        );
+
+        let stagedDomainCandidate = targetDomain;
+        if (autoSetDomain && stagedValidation.extractedDomains.length > 0) {
+          stagedDomainCandidate = stagedValidation.extractedDomains[0].replace(/^\*\./, '');
+          stagedValidation = await inspectAndValidateSsl(
+            stagingDir,
+            stagedDomainCandidate,
+            effectivePfxPwd,
+            [certsDir, getGeneratedKeysDir(certsDir)]
+          );
+        }
+
+        if (!stagedValidation.canActivate) {
+          const stagedFiles = listSslStagingFiles(certsDir);
+          let pendingMsg = '';
+          if (stagedValidation.hasCertificate && !stagedValidation.hasPrivateKey) {
+            pendingMsg =
+              `تم فحص (${safeName}) في المسودة — لم يُعثر على مفتاح خاص مطابق له على السيرفر. تم الإبقاء على الشهادة الحالية دون أي تعديل.`;
+          } else if (stagedValidation.hasCertificate && !stagedValidation.keyMatchesCert) {
+            pendingMsg =
+              `تنبيه: الشهادة (${safeName}) لا تطابق المفتاح الخاص المحفوظ! تم الإبقاء على الشهادة القديمة دون حذف.`;
+          } else if (stagedValidation.hasCertificate && stagedValidation.keyMatchesCert && stagedValidation.missingFiles.length > 0) {
+            pendingMsg =
+              `تم حفظ (${safeName}) ومطابقته مع المفتاح الخاص بنجاح! تبقّى رفع (${stagedValidation.missingFiles.join(' ، ')}) لاستبدال الشهادة القديمة.`;
+          } else if (stagedValidation.validationErrors.length > 0) {
+            pendingMsg =
+              `لم تجتز الشهادة الجديدة الاختبار (${stagedValidation.validationErrors[0]}) — تم الإبقاء على الشهادة القديمة كما هي.`;
+          } else {
+            pendingMsg =
+              `تم حفظ (${safeName}) في مسودة الاختبار. ارفع باقي ملفات الشهادة لاختبارها قبل استبدال الشهادة الحالية.`;
+          }
+
+          return res.json({
+            success: true,
+            staged: true,
+            stagedApplied: false,
+            message: pendingMsg,
+            fileName: safeName,
+            sizeBytes: buffer.length,
+            stagedFiles,
+            stagedValidation,
+            validation: currentActiveValidation,
+            isHttpsActive: sslRuntime.isHttpsActive,
+            listeners: { ...sslRuntime },
+          });
+        }
+
+        // Candidate passed ALL checks (key match, domain match, CA chain, validity, TLS context)
+        const { backupDir } = promoteStagedCertFiles(certsDir, stagedValidation);
+        if (autoSetDomain && stagedDomainCandidate) {
+          if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+          currentState.shopInfo.customDomain = stagedDomainCandidate;
+        }
+        if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+        const prevHttpsFlag = Boolean(currentState.shopInfo.enableHttps);
+        currentState.shopInfo.enableHttps = true;
+
+        const reloaded = await reloadHttpsListeners({ targetDomain: currentState.shopInfo.customDomain });
+        if (!reloaded.runtime.isHttpsActive || !reloaded.validation.canActivate) {
+          // Automatic rollback to previous working certificate
+          restoreCertFilesFromBackup(certsDir, backupDir);
+          currentState.shopInfo.enableHttps = prevHttpsFlag;
+          await reloadHttpsListeners({ targetDomain: currentState.shopInfo.customDomain });
+          return res.status(500).json({
+            success: false,
+            error:
+              reloaded.runtime.port443Error ||
+              'تعذر تشغيل مستمع HTTPS بالشهادة الجديدة — تمت استعادة الشهادة القديمة تلقائياً دون انقطاع.',
+            validation: reloaded.validation,
+            listeners: reloaded.runtime,
+          });
+        }
+
+        currentState.version = (currentState.version || 100) + 1;
+        saveStateToDisk();
+        broadcastSseUpdate();
+
+        return res.json({
+          success: true,
+          staged: true,
+          stagedApplied: true,
+          message: `تم فحص الشهادة الجديدة والتأكد من تطابقها مع المفتاح الخاص، واستبدال الشهادة القديمة وتفعيل HTTPS بنجاح!`,
+          fileName: safeName,
+          sizeBytes: buffer.length,
+          extractedDomains: reloaded.validation.extractedDomains,
+          certDetails: reloaded.validation.certDetails,
+          appliedDomain: currentState.shopInfo?.customDomain,
+          validation: reloaded.validation,
+          isHttpsActive: reloaded.runtime.isHttpsActive,
+          listeners: reloaded.runtime,
+        });
+      }
+
+      // =========================================================================
+      // DIRECT UPLOAD (When no working SSL certificate is active yet)
+      // =========================================================================
+      const targetFilePath = path.join(certsDir, safeName);
+      fs.writeFileSync(targetFilePath, buffer, { mode: 0o600 });
+      chmodSecureFile(targetFilePath);
+      console.log(`[SSL Manager] Securely saved SSL file: ${targetFilePath} (${buffer.length} bytes)`);
+
+      let validation = await inspectAndValidateSsl(certsDir, targetDomain);
+
+      // Optionally extract and apply domain from newly uploaded certificate before final activation check
+      if (autoSetDomain && validation.extractedDomains.length > 0) {
+        if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+        const primary = validation.extractedDomains[0].replace(/^\*\./, '');
+        currentState.shopInfo.customDomain = primary;
+        validation = await inspectAndValidateSsl(certsDir, primary);
+      }
+
+      // Automatically sync pre-generated matching private key from certs/generated/ into certs/ (NEVER generates a new key on upload!)
+      if (validation.matchedGeneratedKeyFile) {
+        syncMatchedGeneratedKeyIntoActiveDir(certsDir, validation.matchedGeneratedKeyFile);
+        validation = await inspectAndValidateSsl(certsDir, currentState.shopInfo?.customDomain || targetDomain);
+      }
+
+      // If on Windows and uploaded a cert (.crt/.cer/.p7b) without any matching key, attempt Windows Certificate Store pairing
+      let windowsPairResult: any = null;
+      if (
+        process.platform === 'win32' &&
+        validation.hasCertificate &&
+        !validation.hasPrivateKey &&
+        (lowerName.endsWith('.crt') || lowerName.endsWith('.cer') || lowerName.endsWith('.p7b') || lowerName.endsWith('.pem'))
+      ) {
+        windowsPairResult = await pairCertificateWithWindowsStore(certsDir, {
+          targetDomain: currentState.shopInfo?.customDomain || targetDomain,
+          certFileName: safeName,
+          pfxPassword: typeof pfxPassword === 'string' && pfxPassword.length > 0 ? pfxPassword : undefined,
+        });
+        if (windowsPairResult.success) {
+          validation = await inspectAndValidateSsl(certsDir, currentState.shopInfo?.customDomain || targetDomain);
+        }
+      }
+
+      // Hot-reload HTTPS listeners ONLY if validation succeeds AND (HTTPS is enabled or autoActivate requested)
+      let runtimeSnapshot: SslListenerState = { ...sslRuntime };
+      if (validation.canActivate && (autoActivate || currentState.shopInfo?.enableHttps)) {
+        if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+        currentState.shopInfo.enableHttps = true;
+        const reloaded = await reloadHttpsListeners({ targetDomain: currentState.shopInfo.customDomain });
+        runtimeSnapshot = reloaded.runtime;
+        validation = reloaded.validation;
+        if (runtimeSnapshot.isHttpsActive) {
+          currentState.version = (currentState.version || 100) + 1;
+          saveStateToDisk();
+          broadcastSseUpdate();
+        } else {
+          currentState.shopInfo.enableHttps = false;
+          await reloadHttpsListeners({ forceDisable: true });
+        }
+      } else if (currentState.shopInfo?.enableHttps && !validation.canActivate) {
+        const reloaded = await reloadHttpsListeners({ targetDomain: currentState.shopInfo.customDomain });
+        runtimeSnapshot = reloaded.runtime;
+      }
+
+      let message = validation.canActivate
+        ? (runtimeSnapshot.isHttpsActive
+            ? `تم رفع (${safeName}) والتحقق من تطابق المفتاح الخاص وتفعيل HTTPS مباشرة!`
+            : `تم رفع (${safeName}) واجتياز التحقق، لكن تعذر ربط منفذ HTTPS (${runtimeSnapshot.port443Error || ''}).`)
+        : (validation.hasCertificate && validation.keyMatchesCert && validation.missingFiles.length > 0
+            ? `تم رفع (${safeName}) ومطابقته تلقائياً مع المفتاح الخاص المحفوظ! تبقّى رفع: ${validation.missingFiles.join(' ، ')}`
+            : `تم حفظ (${safeName}) داخل مجلد certs. يرجى استكمال المتطلبات الناقصة لتفعيل HTTPS.`);
+
+      if (windowsPairResult?.success && runtimeSnapshot.isHttpsActive) {
+        message = `تم ربط (${safeName}) بالمفتاح الخاص المحفوظ في سيرفر الويندوز وتفعيل HTTPS مباشرة!`;
+      } else if (windowsPairResult && !windowsPairResult.success && !validation.hasPrivateKey) {
+        message = `تم حفظ (${safeName}) داخل مجلد certs. ${windowsPairResult.error || 'لم يُعثر على مفتاح خاص مطابق — أنشئ CSR من البرنامج أو ارفع ملف .key المطابق.'}`;
       }
 
       return res.json({
         success: true,
-        message: `تم رفع ملف (${safeName}) بنجاح وحفظه في السيرفر!`,
+        staged: false,
+        message,
         fileName: safeName,
         sizeBytes: buffer.length,
-        extractedDomains,
-        certDetails,
-        appliedDomain: currentState.shopInfo?.customDomain
+        extractedDomains: validation.extractedDomains,
+        certDetails: validation.certDetails,
+        appliedDomain: currentState.shopInfo?.customDomain,
+        windowsPairResult,
+        validation,
+        isHttpsActive: runtimeSnapshot.isHttpsActive,
+        listeners: runtimeSnapshot,
       });
     } catch (err: any) {
       console.error('[SSL Manager Error]:', err);
@@ -3098,19 +3681,374 @@ ${lic.licenseKey}
     }
   });
 
-  // Delete an uploaded SSL file
-  app.delete("/api/system/ssl-file", (req, res) => {
+  // Clear pending staged SSL files safely without affecting active cert
+  app.delete("/api/system/ssl-staging", async (_req, res) => {
+    try {
+      const certsDir = getCertsDir();
+      clearSslStaging(certsDir);
+      return res.json({
+        success: true,
+        message: 'تم إلغاء المسودة المؤقتة مع الإبقاء على الشهادة الحالية كما هي.',
+        stagedFiles: [],
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'تعذر مسح المسودة' });
+    }
+  });
+
+  // Generate PKCS#10 CSR + RSA 2048/4096-bit Private Key (.key) directly on the server inside certs/generated/
+  app.post("/api/system/ssl-generate-csr", async (req, res) => {
+    try {
+      if (req.body?.requesterRole && req.body.requesterRole !== 'admin') {
+        return res.status(403).json({
+          success: false,
+          error: 'غير مصرح: إنشاء مفتاح SSL وطلب CSR متاح لمدير النظام فقط.',
+        });
+      }
+      const certsDir = getCertsDir();
+      const targetDomain = String(
+        req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net'
+      )
+        .trim()
+        .toLowerCase();
+
+      const keySize = Number(req.body?.keySize) === 4096 ? 4096 : 2048;
+
+      const csrResult = generateCsrAndPrivateKey(certsDir, {
+        domain: targetDomain,
+        keySize,
+        includeWww: req.body?.includeWww !== false,
+        extraDomains: Array.isArray(req.body?.extraDomains) ? req.body.extraDomains : undefined,
+        country: req.body?.country || 'IQ',
+        state: req.body?.state || 'NAJAF',
+        locality: req.body?.locality || 'NAJAF',
+        organization: req.body?.organization || 'ATAA',
+        organizationalUnit: req.body?.organizationalUnit || 'ATAA',
+      });
+
+      const validation = await inspectAndValidateSsl(
+        certsDir,
+        currentState.shopInfo?.customDomain || targetDomain
+      );
+
+      return res.json({
+        success: true,
+        message: `تم توليد المفتاح الخاص (RSA ${keySize}-bit) وحفظه بأمان على السيرفر (${csrResult.keyFileName}) وإنشاء ملف CSR بنجاح!`,
+        ...csrResult,
+        validation,
+        listeners: { ...sslRuntime },
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        error: err?.message || 'تعذر إنشاء طلب الشهادة (CSR).',
+      });
+    }
+  });
+
+  // Download generated CSR (.csr) for Namecheap Reissue
+  app.get("/api/system/ssl-download-csr", async (req, res) => {
+    try {
+      const certsDir = getCertsDir();
+      const fileName = typeof req.query.fileName === 'string' ? req.query.fileName : undefined;
+      const csrData = getCsrForDownload(certsDir, fileName);
+      if (!csrData) {
+        return res.status(404).json({ success: false, error: 'لم يتم العثور على ملف CSR مُنشأ بعد.' });
+      }
+      res.setHeader('Content-Type', 'application/pkcs10; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${csrData.fileName}"`);
+      return res.send(csrData.csrPem);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'تعذر تنزيل ملف CSR' });
+    }
+  });
+
+  // Explicitly block unauthenticated GET download of the Private Key
+  app.get("/api/system/ssl-download-key", (_req, res) => {
+    return res.status(403).json({
+      success: false,
+      error: 'غير مصرح: تنزيل المفتاح الخاص يتطلب تأكيد صلاحيات المدير عبر POST.',
+    });
+  });
+
+  // Admin-only Private Key download (protected by verified admin password or PIN)
+  app.post("/api/system/ssl-download-key", async (req, res) => {
+    try {
+      const auth = verifyAdminAuthorization(currentState as any, {
+        adminUsername: req.body?.adminUsername,
+        adminPassword: req.body?.adminPassword,
+        pinCode: req.body?.pinCode,
+        requesterRole: req.body?.requesterRole,
+      });
+
+      if (!auth.authorized) {
+        return res.status(403).json({
+          success: false,
+          error: auth.error || 'غير مصرح بتنزيل المفتاح الخاص.',
+        });
+      }
+
+      const certsDir = getCertsDir();
+      const keyData = getPrivateKeyForAdminDownload(
+        certsDir,
+        typeof req.body?.keyFileName === 'string' ? req.body.keyFileName : undefined,
+        typeof req.body?.spkiSha256 === 'string' ? req.body.spkiSha256 : undefined
+      );
+      if (!keyData) {
+        return res.status(404).json({
+          success: false,
+          error: 'لم يتم العثور على ملف مفتاح خاص (.key) محفوظ على السيرفر.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        fileName: keyData.fileName,
+        keyPem: keyData.keyPem,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'تعذر قراءة المفتاح الخاص.',
+      });
+    }
+  });
+
+  // OPTION 2: List certificates / pending CSRs in Windows Certificate Store (Zero IIS touched)
+  app.get("/api/system/ssl-windows-certs", async (_req, res) => {
+    try {
+      const result = listWindowsStoreCertificates();
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        supported: process.platform === 'win32',
+        certs: [],
+        error: err?.message || 'فشل فحص مخزن شهادات ويندوز.',
+      });
+    }
+  });
+
+  // OPTION 2: Pair uploaded .crt/.cer/.p7b (or existing Windows Store cert) with private key on this server and export PFX
+  app.post("/api/system/ssl-pair-windows", async (req, res) => {
+    try {
+      const certsDir = getCertsDir();
+      const targetDomain = String(
+        req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net'
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/\/.*$/, '');
+
+      const pairResult = await pairCertificateWithWindowsStore(certsDir, {
+        targetDomain,
+        certFileName: req.body?.certFileName,
+        thumbprint: req.body?.thumbprint,
+        pfxPassword: typeof req.body?.pfxPassword === 'string' ? req.body.pfxPassword : undefined,
+      });
+
+      if (!pairResult.success) {
+        const validation = await inspectAndValidateSsl(certsDir, targetDomain);
+        return res.status(400).json({
+          success: false,
+          code: pairResult.code,
+          error: pairResult.error,
+          validation,
+          listeners: { ...sslRuntime },
+        });
+      }
+
+      if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+      currentState.shopInfo.enableHttps = true;
+      const reloaded = await reloadHttpsListeners({ targetDomain });
+      const { validation, runtime } = reloaded;
+
+      if (validation.canActivate && runtime.isHttpsActive) {
+        if (req.body?.usePort443) {
+          currentState.shopInfo.serverPort = 443;
+        }
+        currentState.version = (currentState.version || 100) + 1;
+        currentState.lastUpdated = new Date().toISOString();
+        currentState.lastUpdatedTimestamp = Date.now();
+        saveStateToDisk();
+        broadcastSseUpdate();
+      } else {
+        currentState.shopInfo.enableHttps = false;
+      }
+
+      return res.json({
+        success: true,
+        message: runtime.isHttpsActive
+          ? `${pairResult.message} وتم تفعيل HTTPS مباشرة!`
+          : `${pairResult.message} (${validation.validationErrors[0] || runtime.port443Error || 'يرجى استكمال التحقق'})`,
+        pfxFileName: pairResult.pfxFileName,
+        thumbprint: pairResult.thumbprint,
+        store: pairResult.store,
+        isHttpsActive: runtime.isHttpsActive,
+        listeners: runtime,
+        validation,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'فشل ربط الشهادة مع مخزن سيرفر الويندوز.',
+      });
+    }
+  });
+
+  // Save / test PFX password cleanly without exposing password back
+  app.post("/api/system/ssl-pfx-password", async (req, res) => {
+    try {
+      const password = typeof req.body?.pfxPassword === 'string' ? req.body.pfxPassword : '';
+      const certsDir = getCertsDir();
+      writeSslConfig(certsDir, { pfxPassword: password });
+      const targetDomain = currentState.shopInfo?.customDomain || 'ataarates.net';
+      const reloaded = await reloadHttpsListeners({ targetDomain });
+      const { validation, runtime } = reloaded;
+
+      if (!validation.canActivate) {
+        return res.status(400).json({
+          success: false,
+          error: validation.validationErrors[0] || validation.missingFiles[0] || 'كلمة مرور PFX غير صالحة أو الشهادة غير مكتملة.',
+          validation,
+          listeners: runtime,
+        });
+      }
+
+      if (req.body?.activate && currentState.shopInfo) {
+        currentState.shopInfo.enableHttps = runtime.isHttpsActive;
+        currentState.version = (currentState.version || 100) + 1;
+        saveStateToDisk();
+        broadcastSseUpdate();
+      }
+
+      return res.json({
+        success: true,
+        message: 'تم التحقق من كلمة مرور PFX ومطابقة الشهادة بنجاح!',
+        validation,
+        isHttpsActive: runtime.isHttpsActive,
+        listeners: runtime,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'فشل حفظ كلمة مرور PFX' });
+    }
+  });
+
+  // Explicitly activate or deactivate direct Node.js HTTPS after real verification
+  app.post("/api/system/ssl-activate", async (req, res) => {
+    try {
+      const enable = req.body?.enable !== false;
+      const targetDomain = String(req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net')
+        .trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+
+      if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+
+      if (!enable) {
+        currentState.shopInfo.enableHttps = false;
+        if (currentState.shopInfo.serverPort === 443) {
+          currentState.shopInfo.serverPort = 80;
+        }
+        const reloaded = await reloadHttpsListeners({ forceDisable: true, targetDomain });
+        currentState.version = (currentState.version || 100) + 1;
+        saveStateToDisk();
+        broadcastSseUpdate();
+        return res.json({
+          success: true,
+          message: 'تم إيقاف HTTPS وإرجاع السيرفر إلى HTTP بأمان.',
+          isHttpsActive: false,
+          listeners: reloaded.runtime,
+          validation: reloaded.validation,
+        });
+      }
+
+      const certsDirForActivate = getCertsDir();
+      const preCheck = await inspectAndValidateSsl(certsDirForActivate, targetDomain);
+      if (preCheck.matchedGeneratedKeyFile) {
+        syncMatchedGeneratedKeyIntoActiveDir(certsDirForActivate, preCheck.matchedGeneratedKeyFile);
+      }
+
+      currentState.shopInfo.enableHttps = true;
+      const reloaded = await reloadHttpsListeners({ targetDomain });
+      const { validation, runtime } = reloaded;
+
+      if (!validation.canActivate) {
+        currentState.shopInfo.enableHttps = false;
+        await reloadHttpsListeners({ forceDisable: true, targetDomain });
+        return res.status(400).json({
+          success: false,
+          error:
+            validation.missingFiles.length > 0
+              ? `الملفات أو المتطلبات الناقصة: ${validation.missingFiles.join('، ')}`
+              : (validation.validationErrors[0] || 'فشل التحقق من صحة الشهادة قبل التفعيل.'),
+          validation,
+          listeners: runtime,
+          isHttpsActive: false,
+        });
+      }
+
+      if (!runtime.isHttpsActive) {
+        currentState.shopInfo.enableHttps = false;
+        return res.status(500).json({
+          success: false,
+          error: runtime.port443Error || 'تم التحقق من الشهادة ولكن تعذر تشغيل مستمع HTTPS على المنفذ 443 أو 8844.',
+          validation,
+          listeners: runtime,
+          isHttpsActive: false,
+        });
+      }
+
+      if (req.body?.usePort443) {
+        currentState.shopInfo.serverPort = 443;
+      }
+      currentState.version = (currentState.version || 100) + 1;
+      currentState.lastUpdated = new Date().toISOString();
+      currentState.lastUpdatedTimestamp = Date.now();
+      saveStateToDisk();
+      broadcastSseUpdate();
+
+      return res.json({
+        success: true,
+        message: runtime.port443Active
+          ? 'تم التحقق من الشهادة وتفعيل HTTPS مباشرة على المنفذ 443 (و8844) بنجاح!'
+          : `تم تفعيل HTTPS على المنفذ 8844، لكن المنفذ 443 غير متاح: ${runtime.port443Error || ''}`,
+        isHttpsActive: runtime.isHttpsActive,
+        port443Active: runtime.port443Active,
+        port443Error: runtime.port443Error,
+        listeners: runtime,
+        validation,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'فشل تفعيل HTTPS' });
+    }
+  });
+
+  // Delete an uploaded SSL file and safely update HTTPS listeners
+  app.delete("/api/system/ssl-file", async (req, res) => {
     try {
       const fileName = String(req.query.fileName || req.body?.fileName || '');
       if (!fileName) return res.status(400).json({ success: false, error: 'اسم الملف مطلوب.' });
 
-      const safeName = path.basename(fileName);
-      const filePath = path.join(APP_ROOT, 'certs', safeName);
+      const safeName = sanitizeSslFileName(fileName);
+      const certsDir = getCertsDir();
+      const filePath = path.join(certsDir, safeName);
 
       if (fs.existsSync(filePath)) {
+        backupSingleSslFileBeforeDelete(certsDir, safeName);
         fs.unlinkSync(filePath);
-        refreshActiveHttpsHandler();
-        return res.json({ success: true, message: `تم حذف الملف ${safeName} بنجاح.` });
+        const reloaded = await reloadHttpsListeners();
+        if (!reloaded.validation.canActivate && currentState.shopInfo?.enableHttps) {
+          currentState.shopInfo.enableHttps = false;
+          saveStateToDisk();
+          broadcastSseUpdate();
+        }
+        return res.json({
+          success: true,
+          message: `تم حذف الملف ${safeName} (مع حفظ نسخة احتياطية قابلة للاسترجاع) وتحديث حالة HTTPS.`,
+          isHttpsActive: reloaded.runtime.isHttpsActive,
+          listeners: reloaded.runtime,
+          validation: reloaded.validation,
+        });
       } else {
         return res.status(404).json({ success: false, error: 'الملف غير موجود.' });
       }
@@ -3119,134 +4057,168 @@ ${lic.licenseKey}
     }
   });
 
-  // Dynamic SSL Certificate and Multi-Domain Diagnostic Endpoint
-  app.get("/api/system/ssl-status", (req, res) => {
+  // 1-Click restore of accidentally deleted SSL key/cert files from backup
+  app.post("/api/system/ssl-restore-file", async (req, res) => {
     try {
-      const targetDomain = String(req.query.domain || currentState.shopInfo?.customDomain || "ataarates.net").trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      const certsDir = path.join(APP_ROOT, 'certs');
-      
-      const uploadedFiles: Array<{ name: string; size: number; ext: string; mtime: string }> = [];
-      if (fs.existsSync(certsDir)) {
-        try {
-          const files = fs.readdirSync(certsDir);
-          for (const f of files) {
-            const p = path.join(certsDir, f);
-            const st = fs.statSync(p);
-            if (st.isFile()) {
-              uploadedFiles.push({
-                name: f,
-                size: st.size,
-                ext: path.extname(f).toLowerCase(),
-                mtime: st.mtime.toISOString()
-              });
-            }
-          }
-        } catch (e) {}
+      const fileName = String(req.body?.fileName || req.query.fileName || '');
+      const spkiSha256 = typeof req.body?.spkiSha256 === 'string' ? req.body.spkiSha256 : undefined;
+      const restoreAsName = typeof req.body?.restoreAsName === 'string' ? req.body.restoreAsName : undefined;
+      if (!fileName && !spkiSha256) return res.status(400).json({ success: false, error: 'اسم الملف أو بصمة المفتاح مطلوبة.' });
+
+      const certsDir = getCertsDir();
+      const restored = restoreDeletedSslFile(certsDir, fileName, { spkiSha256, restoreAsName });
+      if (!restored.success) {
+        return res.status(404).json({ success: false, error: restored.error || 'تعذر استرجاع الملف.' });
       }
 
-      // Find best matching certificate and key
-      const certFile = uploadedFiles.find(f => ['.crt', '.pem', '.cer'].includes(f.ext));
-      const caBundleFile = uploadedFiles.find(f => f.name.includes('ca-bundle') || f.name.includes('chain') || (f.ext === '.crt' && f !== certFile));
-      const p7bFile = uploadedFiles.find(f => f.ext === '.p7b');
-      const keyFile = uploadedFiles.find(f => f.ext === '.key');
-      const pfxFile = uploadedFiles.find(f => ['.pfx', '.p12'].includes(f.ext));
+      const targetDomain = currentState.shopInfo?.customDomain || 'ataarates.net';
+      let validation = await inspectAndValidateSsl(certsDir, targetDomain);
+      let runtimeSnapshot: SslListenerState = { ...sslRuntime };
 
-      let certDetails: any = null;
-      let hasCertificate = false;
-      let domainMatches = false;
-      let extractedDomains: string[] = [];
-      let daysRemaining = 0;
-      let isExpired = false;
-
-      if (certFile) {
-        try {
-          const certPath = path.join(certsDir, certFile.name);
-          const certData = fs.readFileSync(certPath);
-          const x509 = new crypto.X509Certificate(certData);
-          hasCertificate = true;
-
-          const now = Date.now();
-          const validToDate = new Date(x509.validTo);
-          daysRemaining = Math.max(0, Math.round((validToDate.getTime() - now) / (1000 * 60 * 60 * 24)));
-          isExpired = validToDate.getTime() < now;
-
-          // Parse domains from SAN and Subject
-          const san = x509.subjectAltName || '';
-          const matches = san.matchAll(/DNS:([a-zA-Z0-9.-]+)/g);
-          for (const m of matches) {
-            if (m[1] && !extractedDomains.includes(m[1].toLowerCase())) {
-              extractedDomains.push(m[1].toLowerCase());
-            }
-          }
-          const cnMatch = x509.subject.match(/CN=([a-zA-Z0-9.-]+)/i);
-          if (cnMatch && cnMatch[1] && !extractedDomains.includes(cnMatch[1].toLowerCase())) {
-            extractedDomains.unshift(cnMatch[1].toLowerCase());
-          }
-
-          // Check if targetDomain matches
-          if (targetDomain) {
-            domainMatches = x509.checkHost(targetDomain) !== undefined || 
-                            san.toLowerCase().includes(targetDomain) || 
-                            x509.subject.toLowerCase().includes(targetDomain);
-          }
-
-          certDetails = {
-            subject: x509.subject,
-            issuer: x509.issuer,
-            validFrom: x509.validFrom,
-            validTo: x509.validTo,
-            subjectAltName: x509.subjectAltName,
-            fingerprint256: x509.fingerprint256,
-            daysRemaining,
-            isExpired,
-            extractedDomains,
-            domainMatches
-          };
-        } catch (e: any) {
-          certDetails = { error: 'تعذر قراءة محتوى الشهادة بتنسيق X509: ' + (e?.message || '') };
+      if (validation.canActivate) {
+        if (!currentState.shopInfo) currentState.shopInfo = { ...defaultShopInfo };
+        currentState.shopInfo.enableHttps = true;
+        const reloaded = await reloadHttpsListeners({ targetDomain });
+        validation = reloaded.validation;
+        runtimeSnapshot = reloaded.runtime;
+        if (runtimeSnapshot.isHttpsActive) {
+          currentState.version = (currentState.version || 100) + 1;
+          saveStateToDisk();
+          broadcastSseUpdate();
         }
       }
 
-      const hasPrivateKey = Boolean(keyFile) || Boolean(pfxFile) || Boolean(process.env.SSL_KEY_PATH);
-      const webConfigExists = fs.existsSync(path.join(APP_ROOT, 'web.config')) || fs.existsSync(path.join(process.cwd(), 'web.config'));
+      return res.json({
+        success: true,
+        fileName: restored.fileName,
+        message: runtimeSnapshot.isHttpsActive
+          ? `تم استرجاع الملف (${restored.fileName}) وتفعيل HTTPS بنجاح!`
+          : `تم استرجاع الملف (${restored.fileName}) إلى مجلد certs/ بنجاح!`,
+        validation,
+        isHttpsActive: runtimeSnapshot.isHttpsActive,
+        listeners: runtimeSnapshot,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'فشل استرجاع الملف' });
+    }
+  });
+
+  // Real SSL Certificate, Key Match, CA Chain & Live Listener Diagnostic Endpoint
+  app.get("/api/system/ssl-status", async (req, res) => {
+    try {
+      const targetDomain = String(req.query.domain || currentState.shopInfo?.customDomain || "ataarates.net")
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/\/.*$/, '')
+        .replace(/:\d+$/, '');
+      const certsDir = getCertsDir();
+      const validation = await inspectAndValidateSsl(certsDir, targetDomain);
+      const sslCfg = readSslConfig(certsDir);
+      syncRuntimeHttpsFlag();
+
+      const configuredPort = currentState.shopInfo?.serverPort || (sslRuntime.isHttpsActive ? 443 : 80);
+      const proto = sslRuntime.isHttpsActive ? 'https' : 'http';
+      const suffix =
+        (proto === 'https' && configuredPort === 443) || (proto === 'http' && configuredPort === 80)
+          ? ''
+          : `:${configuredPort}`;
 
       res.json({
         success: true,
+        platform: process.platform,
+        isWindowsServer: process.platform === 'win32',
         configuredDomain: targetDomain,
-        targetUrl: `http://${targetDomain}/`,
+        targetUrl: `${proto}://${targetDomain}${suffix}/`,
         currentPort: PORT,
-        isHttpsActive: false,
-        uploadedFiles,
-        files: {
-          certFile: Boolean(certFile),
-          certFileName: certFile?.name || null,
-          caBundleFile: Boolean(caBundleFile),
-          caBundleFileName: caBundleFile?.name || null,
-          p7bFile: Boolean(p7bFile),
-          p7bFileName: p7bFile?.name || null,
-          privateKeyFile: Boolean(keyFile),
-          privateKeyFileName: keyFile?.name || null,
-          pfxFile: Boolean(pfxFile),
-          pfxFileName: pfxFile?.name || null
+        serverPort: configuredPort,
+        enableHttps: Boolean(currentState.shopInfo?.enableHttps),
+        isHttpsActive: sslRuntime.isHttpsActive,
+        listeners: {
+          ...sslRuntime,
+          httpPrimaryPort: PORT,
         },
-        hasPrivateKey,
-        hasCertificate,
-        certDetails,
-        extractedDomains,
-        domainMatches,
-        iis: {
-          webConfigExists,
-          recommended: true,
-          mode: 'IIS Reverse Proxy to Port 3000 via HTTP Port 80'
-        }
+        activeMode: validation.activeMode,
+        canActivate: validation.canActivate,
+        hasCertificate: validation.hasCertificate,
+        hasPrivateKey: validation.hasPrivateKey,
+        keyMatchesCert: validation.keyMatchesCert,
+        matchedGeneratedKeyFile: validation.matchedGeneratedKeyFile || null,
+        caChainValid: validation.caChainValid,
+        caChainTrustedToRoot: validation.caChainTrustedToRoot,
+        caChainError: validation.caChainError,
+        caCertCount: validation.caCertCount,
+        isSelfSigned: validation.isSelfSigned,
+        domainMatches: validation.domainMatches,
+        isExpired: validation.isExpired,
+        notYetValid: validation.notYetValid,
+        daysRemaining: validation.daysRemaining,
+        hasPfxPassword: validation.hasPfxPassword,
+        pfxPasswordValid: validation.pfxPasswordValid,
+        pfxPasswordRequired: validation.pfxPasswordRequired,
+        missingFiles: validation.missingFiles,
+        validationErrors: validation.validationErrors,
+        warnings: validation.warnings,
+        uploadedFiles: validation.uploadedFiles,
+        stagingFiles: listSslStagingFiles(certsDir),
+        recoverableFiles: listRecoverableSslFiles(certsDir),
+        certPublicKeySha256: validation.certPublicKeySha256 || null,
+        keyVault: listKeyVaultEntries(certsDir, validation.certPublicKeySha256),
+        files: validation.files,
+        certDetails: validation.certDetails,
+        extractedDomains: validation.extractedDomains,
+        lastCsr: sslCfg.lastCsrPem
+          ? {
+              csrPem: sslCfg.lastCsrPem,
+              domain: sslCfg.lastCsrDomain || targetDomain,
+              csrFileName: sslCfg.lastCsrFileName || `${targetDomain}.csr`,
+              keyFileName: sslCfg.lastCsrKeyFileName || `${targetDomain}.key`,
+              keyBits: sslCfg.lastCsrKeyBits || 2048,
+              publicKeySpkiSha256: sslCfg.lastCsrPublicKeySha256 || null,
+              createdAt: sslCfg.lastCsrCreatedAt || null,
+            }
+          : null,
+        generatedCsrs: Array.isArray(sslCfg.generatedKeys)
+          ? sslCfg.generatedKeys.map((g) => ({
+              id: g.id,
+              domain: g.domain,
+              domains: g.domains,
+              keyBits: g.keyBits,
+              country: g.country,
+              organization: g.organization,
+              csrFileName: g.csrFileName,
+              keyFileName: g.keyFileName,
+              publicKeySpkiSha256: g.publicKeySpkiSha256,
+              createdAt: g.createdAt,
+              csrPem: g.csrPem,
+            }))
+          : [],
+        capabilities: {
+          csrReissue: true,
+          stagingSsl: true,
+          windowsStorePair: true,
+          restart: true,
+          keyVault: true,
+        },
+        engineMode: 'Direct Node.js HTTP & HTTPS (Ports 443 / 8844 / 3000)',
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'خطأ أثناء فحص الحالة' });
     }
   });
 
+  // Live HTTPS TLS handshake + HTTP health test
+  app.post("/api/system/test-ssl", async (req, res) => {
+    const domain = req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net';
+    const rawPort = req.body?.port || (sslRuntime.port443Active ? 443 : 8844);
+    const parsedPort = parseInt(String(rawPort || '443'), 10);
+    const testPort = !isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 443;
+    const result = await performLiveHttpsCheck(String(domain), testPort);
+    return res.json(result);
+  });
+
   // Test live HTTP connection to domain
-  app.post(["/api/system/test-ssl", "/api/system/test-http"], async (req, res) => {
+  app.post("/api/system/test-http", async (req, res) => {
     const domain = req.body?.domain || currentState.shopInfo?.customDomain || 'ataarates.net';
     const cleanDomain = String(domain).trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
     const rawPort = req.body?.port || currentState.shopInfo?.serverPort;
@@ -3283,7 +4255,7 @@ ${lic.licenseKey}
         testedUrl: url,
         error: isAbort
           ? `انتهت مهلة فحص HTTP للدومين (${cleanDomain}) - تأكد من فتح المنفذ ${effectivePort} وتوجيه الدومين نحو السيرفر.`
-          : (rawMsg || `تعذر الوصول المباشر للدومين (${cleanDomain}) عبر HTTP حالياً (تأكد من توجيه DNS وضبط IIS على المنفذ ${effectivePort})`)
+          : (rawMsg || `تعذر الوصول المباشر للدومين (${cleanDomain}) عبر HTTP حالياً`)
       });
     }
   });
@@ -3366,7 +4338,11 @@ ${lic.licenseKey}
         }
 
         try {
-          const fullDestPath = path.join(APP_ROOT, entryName);
+          const appRootResolved = path.resolve(APP_ROOT);
+          const fullDestPath = path.resolve(appRootResolved, entryName);
+          if (!fullDestPath.startsWith(appRootResolved + path.sep)) {
+            continue;
+          }
           if (entry.isDirectory || entryName.endsWith('/')) {
             fs.mkdirSync(fullDestPath, { recursive: true });
           } else {
@@ -3427,6 +4403,7 @@ ${lic.licenseKey}
       saveStateToDisk();
       broadcastSseUpdate();
 
+      rebuildDistIfSourceOnlyUpdate(extractedFiles);
       console.log(`[Differential Update] Examined ${totalExamined} files: ${extractedFiles.length} modified/written, ${skippedFiles.length} identical/skipped.`);
       const willAutoRestart = scheduleSupervisedRestartIfNeeded(extractedFiles);
 
@@ -3896,9 +4873,6 @@ ${lic.licenseKey}
     });
   }
 
-  // Resolve SSL Credentials (supports PFX or standard PEM CRT + KEY + CA-BUNDLE)
-  const sslServerOptions = refreshActiveHttpsHandler();
-
   // Dual-protocol HTTP + HTTPS TCP multiplexer (used on port 8844 so BOTH http:// and https:// work,
   // or fast-rejects TLS when no SSL cert is present so browsers fall back to http:// immediately)
   const createDualProtocolMuxServer = (httpHandler: http.Server): net.Server => {
@@ -3940,7 +4914,7 @@ ${lic.licenseKey}
     });
   };
 
-  // 1. Primary Server on PORT (default 3000 for dev / IIS reverse proxy; dual-protocol if PORT === 8844)
+  // 1. Primary Server on PORT (default 3000 HTTP; dual-protocol if PORT === 8844)
   const httpServer = http.createServer(app);
   httpServer.on('clientError', (_err, sock) => {
     try { if (!sock.destroyed) sock.destroy(); } catch {}
@@ -3949,9 +4923,15 @@ ${lic.licenseKey}
   if (PORT === 8844) {
     const primaryMux = createDualProtocolMuxServer(httpServer);
     primaryMux.on('error', (err: any) => {
+      sslRuntime.port8844Active = false;
+      sslRuntime.port8844Error = formatPortBindErrorArabic(err, 8844);
+      syncRuntimeHttpsFlag();
       console.error(`[Dual-Protocol Listen Error on port ${PORT}]:`, err.message);
     });
     primaryMux.listen(8844, "0.0.0.0", () => {
+      sslRuntime.port8844Active = true;
+      sslRuntime.port8844Error = null;
+      syncRuntimeHttpsFlag();
       console.log(`==========================================================================`);
       console.log(` [✓] ATAA Rates Dual-Protocol Server (HTTP + HTTPS) running on port 8844`);
       console.log(` [✓] Central Database: ${DATABASE_FILE}`);
@@ -3964,13 +4944,13 @@ ${lic.licenseKey}
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(`==========================================================================`);
       console.log(` [✓] ATAA Rates Server running on http://0.0.0.0:${PORT}`);
-      console.log(` [✓] In IIS / Cloudflare mode: Proxies traffic to internal port ${PORT} seamlessly.`);
+      console.log(` [✓] Direct Node.js Web & SSL Engine (no IIS dependency)`);
       console.log(` [✓] Central Database: ${DATABASE_FILE}`);
       console.log(`==========================================================================`);
     });
   }
 
-  // 2. Direct Access Port 8844: Dual-protocol HTTP + HTTPS (for direct external or Android TV access)
+  // 2. Direct Access Port 8844: Dual-protocol HTTP + HTTPS (without interfering with other ports)
   if (PORT !== 8844) {
     try {
       const secondaryHttp = http.createServer(app);
@@ -3979,34 +4959,26 @@ ${lic.licenseKey}
       });
       const secondaryMux = createDualProtocolMuxServer(secondaryHttp);
       secondaryMux.on('error', (err: any) => {
+        sslRuntime.port8844Active = false;
+        sslRuntime.port8844Error = formatPortBindErrorArabic(err, 8844);
+        syncRuntimeHttpsFlag();
         if (err.code === 'EADDRINUSE') {
-          console.log(` [Info] Port 8844 is handled by IIS or already in use.`);
+          console.log(` [Info] Port 8844 is already in use: ${sslRuntime.port8844Error}`);
         }
       });
       secondaryMux.listen(8844, "0.0.0.0", () => {
+        sslRuntime.port8844Active = true;
+        sslRuntime.port8844Error = null;
+        syncRuntimeHttpsFlag();
         console.log(` [Direct Access] Port 8844 active (Dual-Protocol HTTP${activeHttpsHandler ? ' + HTTPS' : ' + Fast TLS Fallback'})`);
       });
-    } catch (e) {}
-  }
-
-  // 3. Optional Direct HTTPS server (port 443) if SSL certificates exist and port 443 is available
-  if (sslServerOptions) {
-    try {
-      const httpsServer = https.createServer(sslServerOptions, app);
-      httpsServer.on('error', (err: any) => {
-        if (err.code === 'EADDRINUSE') {
-          console.log(` [SSL Notice] Port 443 is bound by Windows IIS / Web Server (IIS terminates SSL for ataarates.net).`);
-        } else {
-          console.error(`[HTTPS Error on port 443]:`, err?.message);
-        }
-      });
-      httpsServer.listen(443, "0.0.0.0", () => {
-        console.log(` [✓] Direct HTTPS active on port 443: https://0.0.0.0:443`);
-      });
-    } catch (sslErr: any) {
-      console.log(`[SSL Note] Direct 443 binding skipped (handled by IIS/Proxy):`, sslErr?.message);
+    } catch (e: any) {
+      sslRuntime.port8844Error = formatPortBindErrorArabic(e, 8844);
     }
   }
+
+  // 3. Inspect SSL certificates in certs/ and start Direct Node.js HTTPS on port 443 + 8844 TLS if valid
+  await reloadHttpsListeners();
 
   // Start local network UDP auto-discovery service for Android TV
   startUdpDiscoveryService(PORT, getBranchesList);

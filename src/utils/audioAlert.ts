@@ -8,10 +8,8 @@
  * - يعمل بدون إنترنت، وبدون أي اعتمادية على متصفح أو حزم أصوات النظام
  */
 
-import {
-  AIRPORT_USD_ALERT_AUTHENTIC_DATA_URI,
-  AIRPORT_USD_ALERT_DINGDONG_DATA_URI
-} from './audioData';
+const AIRPORT_USD_ALERT_AUTHENTIC_URL = '/sounds/usd_rate_airport_alert.wav';
+const AIRPORT_USD_ALERT_DINGDONG_URL = '/sounds/usd_rate_airport_alert_dingdong.wav';
 
 const AUDIO_STORAGE_KEY = 'ataa_airport_chime_enabled';
 const CHIME_STYLE_KEY = 'ataa_airport_chime_style';
@@ -57,16 +55,14 @@ function getAudioElement(style: AirportChimeStyle = getAirportChimeStyle()): HTM
   try {
     if (style === 'dingdong') {
       if (!audioElementDingDong) {
-        audioElementDingDong = new Audio();
-        audioElementDingDong.src = AIRPORT_USD_ALERT_DINGDONG_DATA_URI;
+        audioElementDingDong = new Audio(AIRPORT_USD_ALERT_DINGDONG_URL);
         audioElementDingDong.preload = 'auto';
         audioElementDingDong.volume = 1.0;
       }
       return audioElementDingDong;
     } else {
       if (!audioElementAuthentic) {
-        audioElementAuthentic = new Audio();
-        audioElementAuthentic.src = AIRPORT_USD_ALERT_AUTHENTIC_DATA_URI;
+        audioElementAuthentic = new Audio(AIRPORT_USD_ALERT_AUTHENTIC_URL);
         audioElementAuthentic.preload = 'auto';
         audioElementAuthentic.volume = 1.0;
       }

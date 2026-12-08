@@ -18,6 +18,10 @@ if not exist "installer_payload\runtime\node.exe" (
     mkdir "installer_payload\runtime" 2>nul
     powershell -Command "Invoke-WebRequest -Uri 'https://nodejs.org/dist/v20.18.0/win-x64/node.exe' -OutFile 'installer_payload\runtime\node.exe'"
 )
+if not exist "client_installer_payload\runtime\node.exe" (
+    mkdir "client_installer_payload\runtime" 2>nul
+    powershell -Command "Invoke-WebRequest -Uri 'https://nodejs.org/dist/v20.18.0/win-x64/node.exe' -OutFile 'client_installer_payload\runtime\node.exe'"
+)
 
 echo [4/4] جاري تجميع المثبت عبر NSIS...
 where makensis >nul 2>nul

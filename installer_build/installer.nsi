@@ -73,9 +73,14 @@ Section "ATAA Rates Application" SecMain
   File "../dist/favicon.ico"
   File "../dist/app-icon.png"
   File "../dist/sw.js"
+  SetOutPath "$INSTDIR\dist\icons"
+  File /nonfatal "../public/icons/*.png"
   SetOutPath "$INSTDIR\dist\assets"
   File "../dist/assets/*.js"
   File "../dist/assets/*.css"
+
+  ; Ensure SSL certs folder exists cleanly
+  CreateDirectory "$INSTDIR\certs"
 
   ; Bundle Client Installer Package for 100% offline client exports on the user's PC
   SetOutPath "$INSTDIR\packages"
@@ -120,8 +125,8 @@ SectionEnd
 ; Uninstaller Section
 ; =========================================================================
 Section "Uninstall"
-  ; Stop any running node instance for our app if needed
-  ExecShell "" "taskkill" "/F /IM node.exe" SW_HIDE
+  ; Stop only node instances running from our install directory
+  ExecShell "" "powershell" '-NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter ''Name=\"node.exe\"'' | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(''$INSTDIR'', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"' SW_HIDE
   Sleep 500
 
   ; Remove shortcuts

@@ -1,4 +1,4 @@
-const CACHE = "ataa-v95-shell";
+const CACHE = "ataa-v111-shell";
 const PRECACHE_ASSETS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
@@ -7,7 +7,9 @@ const PRECACHE_ASSETS = [
   "/icons/admin-icon-192.png",
   "/icons/admin-icon-512.png",
   "/icons/admin-icon-maskable-512.png",
-  "/icons/admin-apple-touch-icon.png"
+  "/icons/admin-apple-touch-icon.png",
+  "/sounds/usd_rate_airport_alert.wav",
+  "/sounds/usd_rate_airport_alert_dingdong.wav"
 ];
 
 self.addEventListener("install", event => {
